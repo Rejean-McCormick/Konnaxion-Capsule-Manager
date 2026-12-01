@@ -780,23 +780,169 @@ def handle_instance_create(request: ActionRequest) -> ActionResult:
 
 
 def handle_instance_update(request: ActionRequest) -> ActionResult:
-    """Update an instance by re-rendering runtime files."""
+    """Back up an existing instance before changing its capsule references.
 
-    delegated = ActionRequest(
-        action=AgentActionName.INSTANCE_CREATE.value,
-        params=dict(request.params),
-        request_id=request.request_id,
-        actor=request.actor,
-        dry_run=request.dry_run,
-        require_security_gate=request.require_security_gate,
-    )
+    Direct updates start and qualify the new runtime. The existing Manager
+    deployment orchestrator explicitly requests prepare_only, then owns the
+    network, admission and start steps. No automatic data restore is attempted
+    after migrations: that could discard writes or leave a mixed schema.
+    """
+    from kx_agent.instances import secrets
+    from kx_agent.backups.executor import create_verified_instance_backup
+    from kx_agent.runtime.compose import read_compose_file, traefik_dynamic_file
+    from kx_agent.security.evidence import _verify_capsule
+    from kx_shared.paths import instance_compose_file, instance_security_gate_file, validate_safe_id
 
-    result = handle_instance_create(delegated)
-    return ActionResult.succeeded(
-        request,
-        message="Instance updated.",
-        data=dict(result.data),
+    params = dict(request.params)
+    instance_id = validate_safe_id(_require_text(params, "instance_id"), field_name="instance_id")
+    capsule_id = validate_safe_id(
+        _require_text(params, "capsule_id") if params.get("capsule_id") else
+        (_capsule_id_from_path(params) or ""), field_name="capsule_id"
     )
+    if not request.require_security_gate or not _bool_param(params.get("run_security_gate"), default=True):
+        raise SecurityGateBlockingError("Security Gate is mandatory for update.")
+    if not _bool_param(params.get("create_pre_update_backup"), default=True):
+        raise AgentError("A verified pre-update backup is mandatory for an existing instance.")
+    if _bool_param(params.get("overwrite_env_files"), default=False):
+        raise AgentError("An update cannot regenerate existing secrets.")
+    prepare_only = _bool_param(params.get("prepare_only"), default=False)
+    compose_path = Path(instance_compose_file(instance_id))
+    if not compose_path.is_file():
+        raise AgentError("Instance update requires an existing runtime Compose file.")
+    old_compose = read_compose_file(compose_path)
+    previous = _capsule_id_from_compose(old_compose)
+    if not previous:
+        raise AgentError("Cannot determine the previous capsule identity.")
+    if previous == capsule_id:
+        raise AgentError("Update requires a distinct capsule identity; do not overwrite the previous release.")
+    env_dir = secrets.instance_env_dir(instance_id)
+    # Existing canonical credentials must be recoverable, never recreated.
+    for filename, key in ((secrets.POSTGRES_ENV_FILE, secrets.POSTGRES_PASSWORD),
+                          (secrets.DJANGO_ENV_FILE, secrets.DJANGO_SECRET_KEY)):
+        path = env_dir / filename
+        if not path.is_file() or not secrets.read_env_file(path).get(key):
+            raise AgentError("Existing canonical instance secrets are missing; update blocked.")
+    if request.dry_run:
+        return ActionResult.succeeded(request, message="Update planned; no changes applied.", data={
+            "instance_id": instance_id, "previous_capsule_id": previous,
+            "capsule_id": capsule_id, "update_phase": "planned", "prepare_only": prepare_only,
+        })
+    signature, checksums, _ = _verify_capsule(capsule_id)
+    if not signature or not checksums:
+        raise SecurityGateBlockingError("Update requires an imported, signed, checksum-verified capsule.")
+
+    # Preserve the existing network/host unless a caller explicitly requests a
+    # different profile. In particular a direct update must not reset a VPS
+    # to localhost merely because the API payload contains only capsule_path.
+    kx_path = env_dir / secrets.KX_ENV_FILE
+    kx_env = secrets.read_env_file(kx_path) if kx_path.is_file() else {}
+    metadata = old_compose.get("x-konnaxion") or {}
+    if not isinstance(metadata, Mapping):
+        raise AgentError("Existing runtime metadata is invalid.")
+    for name, value in {
+        "network_profile": metadata.get("network_profile") or kx_env.get("KX_NETWORK_PROFILE"),
+        "exposure_mode": metadata.get("exposure_mode") or kx_env.get("KX_EXPOSURE_MODE"),
+        "host": kx_env.get("KX_HOST"),
+        "host_aliases": [v.strip() for v in kx_env.get("KX_HOST_ALIASES", "").split(",") if v.strip()],
+        "public_mode_expires_at": metadata.get("public_mode_expires_at") or kx_env.get("KX_PUBLIC_MODE_EXPIRES_AT"),
+    }.items():
+        if value and not params.get(name):
+            params[name] = value
+    if not all(params.get(key) for key in ("network_profile", "exposure_mode", "host")):
+        raise AgentError("Cannot safely determine the existing instance network configuration.")
+    params.update(capsule_id=capsule_id, generate_secrets=True, overwrite_env_files=False)
+
+    # Capture exact generated control files in memory for failures before start.
+    # This deliberately excludes postgres/redis/media and does not export secrets.
+    paths = [compose_path, Path(traefik_dynamic_file(instance_id)),
+             Path(instance_security_gate_file(instance_id))]
+    paths += [directory / name for directory in (env_dir, env_dir.parent / "state" / "env")
+              for name in secrets.CANONICAL_ENV_FILES]
+    snapshot = _snapshot_update_files(paths)
+    backup = create_verified_instance_backup(instance_id, "pre_update", verify_after_create=True)
+    if not backup.verified:
+        raise AgentError("Pre-update backup was not verified; update blocked.")
+    data = {"instance_id": instance_id, "capsule_id": capsule_id,
+            "previous_capsule_id": previous, "pre_update_backup": backup.to_dict(),
+            "prepare_only": prepare_only}
+
+    def delegated(action: AgentActionName, values: Mapping[str, Any]) -> ActionRequest:
+        return ActionRequest(action=action.value, params=values, request_id=request.request_id,
+                             actor=request.actor, require_security_gate=True)
+
+    try:
+        rendered = handle_instance_create(delegated(AgentActionName.INSTANCE_CREATE, params))
+        if rendered.status != ActionStatus.SUCCEEDED:
+            raise AgentError("Runtime rendering failed.")
+        security = handle_security_check(delegated(AgentActionName.SECURITY_CHECK, {
+            "instance_id": instance_id, "capsule_id": capsule_id, "blocking": True,
+        }))
+        if (security.status != ActionStatus.SUCCEEDED or
+                str(security.data.get("security_status", "")).upper() not in {"PASS", "WARN"} or
+                not security.data.get("security_evidence_file")):
+            raise SecurityGateBlockingError("Update Security Gate did not pass.")
+    except Exception as exc:
+        try:
+            _restore_update_files(snapshot)
+        except Exception:
+            return ActionResult(action=request.normalized_action(), status=ActionStatus.FAILED,
+                                request_id=request.request_id, message="Update preparation failed; control-file recovery required.",
+                                data={**data, "update_phase": "recovery_required", "configuration_restored": False})
+        return ActionResult(action=request.normalized_action(),
+                            status=ActionStatus.BLOCKED if isinstance(exc, SecurityGateBlockingError) else ActionStatus.FAILED,
+                            request_id=request.request_id, message="Update preparation failed; previous control files restored.",
+                            data={**data, "update_phase": "preparation_failed", "configuration_restored": True})
+    if prepare_only:
+        return ActionResult.succeeded(request, message="Update prepared; runtime start and qualification remain pending.",
+                                      data={**data, "update_phase": "prepared"})
+    try:
+        started = handle_instance_start(delegated(AgentActionName.INSTANCE_START, {
+            "instance_id": instance_id, "capsule_id": capsule_id, "run_security_gate": True,
+            "run_readiness_checks": True, "force_recreate_after_image_load": True,
+            "repair_fresh_schema_drift": False,
+        }))
+        if started.status != ActionStatus.SUCCEEDED:
+            raise AgentError("Updated runtime startup or readiness failed.")
+    except Exception:
+        # Migrations may have committed. Do not switch old code back against a
+        # potentially new schema or automatically overwrite live data.
+        return ActionResult(action=request.normalized_action(), status=ActionStatus.FAILED,
+                            request_id=request.request_id, message="Update failed after preparation; verified backup retained for controlled recovery.",
+                            data={**data, "state": "failed", "update_phase": "recovery_required"})
+    return ActionResult.succeeded(request, message="Instance updated and qualified.",
+                                  data={**data, "state": "running", "update_phase": "completed",
+                                        "database_authentication": started.data.get("database_authentication"),
+                                        "readiness": started.data.get("readiness")})
+
+
+def _snapshot_update_files(paths: list[Path]) -> dict[Path, tuple[bytes, int] | None]:
+    import stat
+    snapshot = {}
+    for path in paths:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise AgentError("Unsafe update control-file path.")
+        snapshot[path] = (path.read_bytes(), stat.S_IMODE(path.stat().st_mode)) if path.exists() else None
+    return snapshot
+
+
+def _restore_update_files(snapshot: Mapping[Path, tuple[bytes, int] | None]) -> None:
+    import os
+    import tempfile
+    for path, original in snapshot.items():
+        if original is None:
+            path.unlink(missing_ok=True)
+            continue
+        content, mode = original
+        fd, name = tempfile.mkstemp(prefix=".kx-update-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(name, mode)
+            os.replace(name, path)
+        finally:
+            Path(name).unlink(missing_ok=True)
 
 
 def _load_capsule_image_archives_for_instance(
@@ -1245,9 +1391,7 @@ def handle_instance_start(request: ActionRequest) -> ActionResult:
         )
         readiness_data = readiness.to_dict()
         data["readiness"] = readiness_data
-        if readiness.failure_count or (
-            not host and readiness.status.value == "UNKNOWN"
-        ):
+        if readiness.failure_count or readiness.status.value in {"UNKNOWN", "SKIPPED"} or not host:
             data["state"] = "degraded"
             failed_checks = [
                 str(check.get("name") or "unknown")
@@ -1268,6 +1412,27 @@ def handle_instance_start(request: ActionRequest) -> ActionResult:
                     "message": readiness_message,
                     "readiness": readiness_data,
                 },
+            )
+
+    if ok and run_readiness_checks:
+        # Validate credentials from each actual running application container,
+        # not just the one-off migration container or a TCP healthcheck.
+        from kx_agent.runtime.migrations import DATABASE_AUTH_OK, DATABASE_AUTH_PROBE
+
+        checks = {}
+        for service in ("django-api", "celeryworker", "celerybeat"):
+            try:
+                probe = runtime.exec(service, ["python", "-c", DATABASE_AUTH_PROBE])
+                checks[service] = bool(probe.ok and DATABASE_AUTH_OK in (probe.stdout or "").splitlines())
+            except Exception:
+                checks[service] = False
+        data["database_authentication"] = checks
+        if not all(checks.values()):
+            data["state"] = "degraded"
+            return ActionResult(
+                action=request.normalized_action(), status=ActionStatus.FAILED,
+                request_id=request.request_id,
+                message="Instance started but application database authentication failed.", data=data,
             )
 
     return ActionResult(

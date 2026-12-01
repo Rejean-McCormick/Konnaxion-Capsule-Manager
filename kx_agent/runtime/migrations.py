@@ -36,6 +36,21 @@ DEFAULT_TIMEOUT_SECONDS = 900
 _POSTGRES_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
 
+DATABASE_AUTH_OK = "KX_DATABASE_AUTH_OK"
+DATABASE_AUTH_PROBE = """import django
+try:
+    django.setup()
+    from django.db import connection
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT 1')
+        if cursor.fetchone() != (1,):
+            raise RuntimeError('Unexpected database probe result')
+    print('KX_DATABASE_AUTH_OK')
+except Exception:
+    raise SystemExit(1) from None
+"""
+
+
 def reconcile_postgres_credentials(
     instance_id: str,
     *,
@@ -43,7 +58,7 @@ def reconcile_postgres_credentials(
     project_name: str | None = None,
     timeout_seconds: int = 120,
 ) -> dict[str, object]:
-    """Align the live PostgreSQL role password with the canonical runtime env.
+    """Normalize derived runtime env and authenticate without changing the live role.
 
     PostgreSQL only consumes ``POSTGRES_PASSWORD`` when a data directory is
     initialized.  During an update an existing volume can therefore keep an
@@ -53,11 +68,10 @@ def reconcile_postgres_credentials(
     healthy in that state, but Django fails authentication before migrations
     can even begin.
 
-    This reconciliation is deliberately non-destructive: it starts only the
-    canonical postgres service, connects over the container-local Unix socket,
-    and rotates the existing role password to the already-generated runtime
-    secret.  The password is supplied on psql stdin and is never placed in the
-    process argv or returned diagnostics.
+    Normal startup verifies the effective application credentials over the
+    instance network. It never changes a live PostgreSQL role password.
+    Authentication failures require an explicit recovery operation, not an
+    implicit password reset during migrations.
     """
 
     from kx_agent.instances import secrets as secret_env
@@ -89,7 +103,7 @@ def reconcile_postgres_credentials(
 
     user = str(postgres_env.get("POSTGRES_USER") or "konnaxion").strip()
     database = str(postgres_env.get("POSTGRES_DB") or "konnaxion").strip()
-    password = str(postgres_env.get("POSTGRES_PASSWORD") or "").strip()
+    password = str(postgres_env.get("POSTGRES_PASSWORD") or "")
     host = str(postgres_env.get("POSTGRES_HOST") or DockerService.POSTGRES.value).strip()
     port = str(postgres_env.get("POSTGRES_PORT") or "5432").strip()
 
@@ -101,7 +115,7 @@ def reconcile_postgres_credentials(
         raise MigrationError("POSTGRES_DB is not a safe PostgreSQL identifier")
 
     # Keep the env files that actually feed the containers coherent before
-    # touching the live role.  This repairs legacy/update states where
+    # probing authentication. This repairs legacy/update states where
     # postgres.env, django.env::DATABASE_URL and runtime.env drifted apart.
     database_url = secret_env.build_database_url(
         user=user,
@@ -207,7 +221,7 @@ def reconcile_postgres_credentials(
     ]
 
     started = subprocess.run(
-        [*base, "up", "-d", DockerService.POSTGRES.value],
+        [*base, "up", "-d", "--no-recreate", "--pull", "never", DockerService.POSTGRES.value],
         check=False,
         capture_output=True,
         text=True,
@@ -225,6 +239,8 @@ def reconcile_postgres_credentials(
         "-T",
         DockerService.POSTGRES.value,
         "pg_isready",
+        "-h",
+        "127.0.0.1",
         "-U",
         user,
         "-d",
@@ -250,34 +266,24 @@ def reconcile_postgres_credentials(
             + _redact_secret_text(detail, password)
         )
 
-    # Generated Konnaxion DB passwords intentionally avoid single quotes, but
-    # quote defensively anyway so legacy values are safe too.
-    sql_password = password.replace("'", "''")
-    sql = f"ALTER ROLE \"{user}\" WITH PASSWORD '{sql_password}';\n"
-    alter = subprocess.run(
-        [
-            *base,
-            "exec",
-            "-T",
-            DockerService.POSTGRES.value,
-            "psql",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-U",
-            user,
-            "-d",
-            database,
-        ],
-        input=sql,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    if alter.returncode != 0:
+    # Use the same image, environment, and network as Django migrations.
+    # A Unix-socket psql/pg_isready probe does not establish password auth.
+    # Never pass a secret in argv or return arbitrary probe output.
+    try:
+        probe = subprocess.run(
+            [*base, "run", "--rm", "--no-deps", "-T", "--pull", "never",
+             DockerService.DJANGO_API.value, "python", "-c", DATABASE_AUTH_PROBE],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise MigrationError("PostgreSQL authentication probe could not complete; credentials unchanged.") from None
+    if probe.returncode != 0 or DATABASE_AUTH_OK not in (probe.stdout or "").splitlines():
         raise MigrationError(
-            "PostgreSQL credential reconciliation failed: "
-            + _redact_secret_text(alter.stderr or alter.stdout, password)
+            "Effective Django database authentication failed; live PostgreSQL credentials unchanged. "
+            "Explicit credential recovery is required before migrations."
         )
 
     return {
@@ -286,7 +292,8 @@ def reconcile_postgres_credentials(
         "service": DockerService.POSTGRES.value,
         "user": user,
         "database": database,
-        "password_rotated": True,
+        "password_rotated": False,
+        "authenticated": True,
         "env_synchronized": True,
         "env_files_rewritten": tuple(env_files_rewritten),
     }

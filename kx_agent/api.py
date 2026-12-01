@@ -366,11 +366,10 @@ class InstanceRestoreNewRequest(APIModel):
 class InstanceUpdateRequest(APIModel):
     instance_id: str = Field(..., min_length=1, max_length=128)
     capsule_path: str = Field(..., min_length=1)
-    # Manager/CLI compatibility: the update callers already send this flag.
-    # The one-click production flow creates and verifies the pre-update backup
-    # before /instances/update, so accepting the field keeps the API contract
-    # compatible without changing the existing deployment ordering.
     create_pre_update_backup: bool = True
+    # The deployment orchestrator owns subsequent network/start steps.
+    prepare_only: bool = False
+
 
 
 class InstanceRollbackRequest(APIModel):

@@ -546,6 +546,7 @@ class KonnaxionAgentClient:
         instance_id: str,
         capsule_path: str,
         create_pre_update_backup: bool = True,
+        prepare_only: bool = False,
     ) -> dict[str, Any]:
         return await self._post(
             "/instances/update",
@@ -553,6 +554,7 @@ class KonnaxionAgentClient:
                 "instance_id": instance_id,
                 "capsule_path": capsule_path,
                 "create_pre_update_backup": create_pre_update_backup,
+                "prepare_only": prepare_only,
             },
         )
 
@@ -833,6 +835,7 @@ def translate_instance_path(
         body = {
             "instance_id": instance_id,
             "capsule_path": merged.get("capsule_path") or merged.get("capsule_id"),
+            "prepare_only": merged.get("prepare_only", False),
             "create_pre_update_backup": merged.get(
                 "create_pre_update_backup",
                 merged.get("backup_before_update", True),
@@ -1154,6 +1157,7 @@ def filter_direct_payload(path: str, payload: Mapping[str, Any]) -> dict[str, An
             "instance_id",
             "capsule_path",
             "create_pre_update_backup",
+            "prepare_only",
         },
         "/instances/rollback": {
             "instance_id",
@@ -1374,6 +1378,9 @@ def agent_request_timeout_seconds(
     normalized_method = str(method).upper().strip()
     normalized_path = "/" + str(path).strip().lstrip("/")
     base_timeout = max(float(base_timeout_seconds), DEFAULT_TIMEOUT_SECONDS)
+
+    if normalized_method != "GET" and normalized_path == "/instances/update":
+        return max(base_timeout, read_float_env("KX_MANAGER_UPDATE_AGENT_TIMEOUT_SECONDS", 7200.0))
 
     if normalized_method != "GET" and normalized_path in LONG_AGENT_OPERATION_PATHS:
         return max(

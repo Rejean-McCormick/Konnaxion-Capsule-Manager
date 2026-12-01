@@ -831,6 +831,8 @@ def _create_or_update_instance(
         }
 
     if request.update_existing:
+        payload.update(_active_capsule_payload(request, result, remote=remote))
+        payload["prepare_only"] = True
         _call_backend_step(
             request,
             result,
@@ -841,8 +843,8 @@ def _create_or_update_instance(
                 "create_or_update_instance",
             ),
             payload=payload,
-            planned_message="Instance update planned.",
-            success_message="Instance updated.",
+            planned_message="Instance update preparation planned.",
+            success_message="Instance update prepared; start and qualification pending.",
         )
         return
 

@@ -94,15 +94,13 @@ def test_reconcile_uses_postgres_env_and_synchronizes_django_runtime(monkeypatch
         calls.append((list(argv), dict(kwargs)))
         if "pg_isready" in argv:
             return SimpleNamespace(returncode=0, stdout="accepting connections", stderr="")
-        if "psql" in argv:
-            joined = " ".join(argv)
-            assert postgres_secret not in joined
-            assert django_secret not in joined
-            assert runtime_secret not in joined
-            assert postgres_secret in kwargs.get("input", "")
-            assert django_secret not in kwargs.get("input", "")
-            assert runtime_secret not in kwargs.get("input", "")
-            return SimpleNamespace(returncode=0, stdout="ALTER ROLE\n", stderr="")
+        assert "psql" not in argv
+        assert postgres_secret not in " ".join(argv)
+        assert "input" not in kwargs
+        if "run" in argv:
+            assert "django-api" in argv and "--no-deps" in argv and "--pull" in argv
+            assert "SELECT 1" in argv[-1]
+            return SimpleNamespace(returncode=0, stdout=migrations.DATABASE_AUTH_OK + "\n", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(migrations.subprocess, "run", fake_run)
@@ -110,7 +108,8 @@ def test_reconcile_uses_postgres_env_and_synchronizes_django_runtime(monkeypatch
     result = migrations.reconcile_postgres_credentials("konnaxion-prod")
 
     assert result["ok"] is True
-    assert result["password_rotated"] is True
+    assert result["password_rotated"] is False
+    assert result["authenticated"] is True
     assert result["env_synchronized"] is True
     assert set(result["env_files_rewritten"]) == {"postgres.env", "django.env", "runtime.env"}
 
@@ -129,7 +128,8 @@ def test_reconcile_uses_postgres_env_and_synchronizes_django_runtime(monkeypatch
 
     assert any("up" in argv and "postgres" in argv for argv, _ in calls)
     assert any("pg_isready" in argv for argv, _ in calls)
-    assert any("psql" in argv for argv, _ in calls)
+    assert any("run" in argv for argv, _ in calls)
+    assert not any("psql" in argv for argv, _ in calls)
 
 
 def test_reconcile_redacts_postgres_source_secret_on_failure(monkeypatch, tmp_path):

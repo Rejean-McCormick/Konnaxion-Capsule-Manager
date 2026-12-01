@@ -216,6 +216,10 @@ class _AgentHttpExecutionClient:
             DEFAULT_SSH_AGENT_ATTEMPTS,
         )
 
+        # Update is not idempotent. A lost response does not prove it failed.
+        if normalized_method == "POST" and normalized_path == "/instances/update":
+            max_attempts = 1
+
         for attempt in range(1, max_attempts + 1):
             ssh_runner = self._ssh if normalized_method == "GET" else self._ssh_privileged
             result = ssh_runner(
@@ -1171,6 +1175,7 @@ fi
                 "instance_id": merged_payload.get("instance_id"),
                 "capsule_path": remote_capsule_path,
                 "create_pre_update_backup": True,
+                "prepare_only": bool(merged_payload.get("prepare_only", True)),
             },
         )
 
@@ -1617,6 +1622,9 @@ def _agent_request_timeout_seconds(
         "/instances/status",
         "/instances/logs",
     }
+
+    if normalized_path == "/instances/update":
+        return max(base_timeout, _read_int_env("KX_MANAGER_UPDATE_AGENT_TIMEOUT_SECONDS", 7200))
 
     if normalized_path in long_operation_paths:
         return _read_int_env(

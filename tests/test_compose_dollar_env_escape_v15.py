@@ -122,8 +122,9 @@ def test_reconcile_normalizes_legacy_dollar_secret_before_first_compose_call(
 
         if "pg_isready" in argv:
             return SimpleNamespace(returncode=0, stdout="accepting connections", stderr="")
-        if "psql" in argv:
-            return SimpleNamespace(returncode=0, stdout="ALTER ROLE\n", stderr="")
+        assert "psql" not in argv
+        if "run" in argv:
+            return SimpleNamespace(returncode=0, stdout=migrations.DATABASE_AUTH_OK + "\n", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(migrations.subprocess, "run", fake_run)

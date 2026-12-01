@@ -1197,17 +1197,21 @@ def render_traefik_dynamic_config(
 
 
 def django_socket_healthcheck() -> dict[str, Any]:
-    """Return a Django healthcheck that does not depend on wget/curl/routes."""
-
-    return {
-        "test": [
-            "CMD-SHELL",
-            "python -c \"import socket; sock=socket.create_connection(('127.0.0.1',5000),5); sock.close()\"",
-        ],
-        "interval": "30s",
-        "timeout": "5s",
-        "retries": 10,
-    }
+    """Require the listening API and an authenticated Django SQL query."""
+    probe = (
+        "import socket, sys\n"
+        "try:\n"
+        "    with socket.create_connection(('127.0.0.1',5000),5): pass\n"
+        "    import django\n"
+        "    django.setup()\n"
+        "    from django.db import connection\n"
+        "    with connection.cursor() as cursor:\n"
+        "        cursor.execute('SELECT 1')\n"
+        "        if cursor.fetchone() != (1,): sys.exit(1)\n"
+        "except Exception:\n"
+        "    sys.exit(1)\n"
+    )
+    return {"test": ["CMD", "python", "-c", probe], "interval": "30s", "timeout": "15s", "retries": 10}
 
 
 def media_nginx_healthcheck() -> dict[str, Any]:
@@ -2068,25 +2072,19 @@ def _write_minimal_instance_env_files(options: ComposeRenderOptions) -> dict[str
     paths = env_file_paths(options.instance_id)
     ensure_dir(instance_env_dir_path(options.instance_id))
 
-    existing = load_instance_env(options.instance_id)
+    from kx_agent.instances import secrets as secret_env
 
-    postgres_password = _existing_or_new_secret(
-        existing.get("POSTGRES_PASSWORD"),
-        length=40,
-        alphabet=string.ascii_letters + string.digits + "-_=+.:;@#%~",
-    )
-    django_secret_key = _existing_or_new_secret(
-        existing.get("DJANGO_SECRET_KEY"),
-        length=80,
-        alphabet=string.ascii_letters + string.digits + string.punctuation,
-    )
-
-    postgres_user = existing.get("POSTGRES_USER") or "konnaxion"
-    postgres_db = existing.get("POSTGRES_DB") or "konnaxion"
-    database_url = (
-        existing.get("DATABASE_URL")
-        if _is_safe_secret_value(existing.get("DATABASE_URL"))
-        else f"postgres://{postgres_user}:{postgres_password}@postgres:5432/{postgres_db}"
+    existing = secret_env.read_existing_instance_env_values(options.instance_id, paths[POSTGRES_ENV_FILE].parent)
+    postgres_password = existing.get("POSTGRES_PASSWORD") or secret_env.generate_password()
+    django_secret_key = existing.get("DJANGO_SECRET_KEY") or secret_env.generate_django_secret_key()
+    secret_env.validate_secret_value("DJANGO_SECRET_KEY", django_secret_key)
+    postgres_user = existing.get("POSTGRES_USER", "konnaxion")
+    postgres_db = existing.get("POSTGRES_DB", "konnaxion")
+    postgres_host = existing.get("POSTGRES_HOST", "postgres")
+    postgres_port = existing.get("POSTGRES_PORT", "5432")
+    database_url = secret_env.build_database_url(
+        user=postgres_user, password=postgres_password, host=postgres_host,
+        port=postgres_port, database=postgres_db,
     )
 
     allowed_hosts = _django_allowed_hosts(
@@ -2105,6 +2103,8 @@ def _write_minimal_instance_env_files(options: ComposeRenderOptions) -> dict[str
         "POSTGRES_USER": postgres_user,
         "POSTGRES_PASSWORD": postgres_password,
         "POSTGRES_DB": postgres_db,
+        "POSTGRES_HOST": postgres_host,
+        "POSTGRES_PORT": postgres_port,
     }
 
     redis_env = {
@@ -2177,12 +2177,21 @@ def _write_minimal_instance_env_files(options: ComposeRenderOptions) -> dict[str
     }
 
     written: dict[str, str] = {}
-
+    merged_payloads = {}
     for filename, payload in file_payloads.items():
         path = paths[filename]
-        mode = 0o600 if filename in SECRET_ENV_FILENAMES else 0o640
-        atomic_write_text(path, serialize_env(payload), mode=mode)
+        merged = {**(secret_env.read_env_file(path) if path.is_file() else {}), **payload}
+        if filename not in (DJANGO_ENV_FILE, RUNTIME_ENV_FILE):
+            merged.pop("DATABASE_URL", None)
+        merged_payloads[filename] = merged
+
+    for filename, payload in merged_payloads.items():
+        path = paths[filename]
+        secret_env.write_env_file_atomic(path, payload)
         written[filename] = str(path)
+    secret_env.mirror_env_files_for_state_relative_compose(
+        options.instance_id, merged_payloads, canonical_env_dir=paths[POSTGRES_ENV_FILE].parent,
+    )
 
     completeness = _env_files_completeness(options.instance_id, expected_host=options.host)
     env_validation = dict(completeness.get("env_validation") or {})
@@ -2392,6 +2401,29 @@ def validate_instance_env_for_security_gate(instance_id: str) -> dict[str, Any]:
         for key in REQUIRED_SECURITY_GATE_ENV_KEYS
         if key in env and not _is_safe_secret_value(env.get(key))
     )
+
+    from kx_agent.instances import secrets as secret_env
+
+    paths = env_file_paths(instance_id)
+    if paths[POSTGRES_ENV_FILE].is_file() and paths[DJANGO_ENV_FILE].is_file():
+        pg = secret_env.read_env_file(paths[POSTGRES_ENV_FILE])
+        dj = secret_env.read_env_file(paths[DJANGO_ENV_FILE])
+        runtime = secret_env.read_env_file(paths[RUNTIME_ENV_FILE]) if paths[RUNTIME_ENV_FILE].is_file() else {}
+        try:
+            expected = secret_env.build_database_url(
+                user=pg.get("POSTGRES_USER", "konnaxion"), password=pg["POSTGRES_PASSWORD"],
+                host=pg.get("POSTGRES_HOST", "postgres"), port=pg.get("POSTGRES_PORT", "5432"),
+                database=pg.get("POSTGRES_DB", "konnaxion"),
+            )
+            if (dj.get("DATABASE_URL") != expected or runtime.get("DATABASE_URL") != expected
+                    or runtime.get("POSTGRES_PASSWORD") != pg["POSTGRES_PASSWORD"]
+                    or any("DATABASE_URL" in parse_env_file(paths[f]) for f in (KX_ENV_FILE, POSTGRES_ENV_FILE, REDIS_ENV_FILE))):
+                invalid.append("DATABASE_URL")
+        except (KeyError, ValueError):
+            invalid.append("DATABASE_URL")
+    else:
+        invalid.append("DATABASE_URL")
+    invalid = sorted(set(invalid))
 
     return {
         "ok": not missing and not invalid,

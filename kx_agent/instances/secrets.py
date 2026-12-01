@@ -792,6 +792,19 @@ def write_instance_secret_env_files(
 
     env_files = build_env_files(bundle, policy)
 
+    # Check every destination before writing any file.
+    if not overwrite_existing:
+        for filename in env_files:
+            if (target_dir / filename).exists():
+                raise FileAlreadyExistsError("Refusing to overwrite existing env file.", {"path": str(target_dir / filename)})
+    for filename, values in env_files.items():
+        path = target_dir / filename
+        if path.is_file():
+            merged = {**read_env_file(path), **values}
+            if filename != DJANGO_ENV_FILE and filename != RUNTIME_ENV_FILE:
+                merged.pop(DATABASE_URL, None)
+            env_files[filename] = merged
+
     written: dict[str, Path] = {}
 
     for filename, values in env_files.items():
@@ -942,13 +955,17 @@ def preserve_existing_secrets(
     ):
         django_secret_key = bundle.django_secret_key
 
-    if is_placeholder_secret(postgres_password) or len(postgres_password) < 32:
-        postgres_password = bundle.postgres_password
+    validate_secret_value(POSTGRES_PASSWORD, postgres_password)
 
     postgres_host = str(DATABASE_ENV_DEFAULTS.get("POSTGRES_HOST", "postgres"))
     postgres_port = str(DATABASE_ENV_DEFAULTS.get("POSTGRES_PORT", "5432"))
     postgres_db = str(DATABASE_ENV_DEFAULTS.get("POSTGRES_DB", "konnaxion"))
     postgres_user = str(DATABASE_ENV_DEFAULTS.get("POSTGRES_USER", "konnaxion"))
+
+    for key, expected in ((POSTGRES_USER, postgres_user), (POSTGRES_DB, postgres_db),
+                          (POSTGRES_HOST, postgres_host), (POSTGRES_PORT, postgres_port)):
+        if existing_env.get(key, expected) != expected:
+            raise ValidationError("Non-canonical PostgreSQL target requires explicit migration.", {"variable": key})
 
     database_url = build_database_url(
         user=postgres_user,
@@ -985,14 +1002,30 @@ def read_existing_instance_env_values(
     state_env_dir = _state_relative_env_dir(env_dir)
     env: dict[str, str] = {}
 
+    # Compatibility aggregates and mirrors are not credential authorities.
     for filename in CANONICAL_ENV_FILES:
-        for path in (env_dir / filename, state_env_dir / filename):
-            if not path.is_file():
-                continue
-            try:
-                env.update(read_env_file(path))
-            except Exception:
-                continue
+        path = env_dir / filename
+        if not path.is_file():
+            path = state_env_dir / filename
+        if path.is_file():
+            env.update(read_env_file(path))
+
+    pg_path = env_dir / POSTGRES_ENV_FILE
+    db_fields = (POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, POSTGRES_HOST, POSTGRES_PORT)
+    for key in db_fields:
+        env.pop(key, None)
+    if pg_path.is_file():
+        pg = read_env_file(pg_path)
+        validate_secret_value(POSTGRES_PASSWORD, pg.get(POSTGRES_PASSWORD))
+        env.update({key: pg[key] for key in db_fields if key in pg})
+    elif env or (env_dir.parent / "postgres" / "PG_VERSION").exists():
+        raise ValidationError("Canonical postgres.env is required for an existing instance.", {})
+
+    django_path = env_dir / DJANGO_ENV_FILE
+    if django_path.is_file():
+        django = read_env_file(django_path)
+        if DJANGO_SECRET_KEY in django:
+            env[DJANGO_SECRET_KEY] = django[DJANGO_SECRET_KEY]
 
     return env
 
