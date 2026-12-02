@@ -6,7 +6,7 @@ app_version: v14
 param_version: kx-param-2026.04.30
 status: draft
 owner: Konnaxion
-last_updated: 2026-04-30
+last_updated: 2026-12-02
 audience:
   - operators
   - demo facilitators
@@ -1061,88 +1061,28 @@ If the failed backup was required before an update, the update must be cancelled
 
 ### 16.1 Update Capsule
 
-Use the Manager button:
+For the implemented lifecycle (2026-12-02), see [SAFE_INSTANCE_UPDATE_LIFECYCLE](SAFE_INSTANCE_UPDATE_LIFECYCLE.md) and [Agent configuration and recovery](AGENT_NATIVE_CONFIG_AND_RECOVERY.md).
 
-```text
-Update
-```
+1. Require an existing instance, a distinct imported signed/checksum-verified capsule, existing canonical credentials and valid Agent settings.
+2. Preserve existing network profile, exposure, host, aliases and expiry. Snapshot generated control files in memory; create and verify the mandatory pre-update logical backup before rewriting controls.
+3. Render controls and run the mandatory Security Gate (PASS or non-blocking WARN with evidence). A preparation failure restores captured controls, or reports recovery required if restoration fails.
+4. Direct Agent update invokes guarded start: load capsule images, enforce release admission, recreate without deleting volumes, authenticate from a one-off Django service and run migrations without fresh-only repair; start services and run readiness and authenticated SQL probes on API, worker and beat.
+5. Report `completed` only after successful start and qualification. The Manager's `prepare_only=true` path returns `prepared` and subsequently owns network, gate and start operations; preparation is not activation.
+6. If start fails, return `recovery_required`, retain the verified backup and require controlled operator recovery. Do not automatically restore data or restart old images against a potentially changed schema. Do not blindly retry a timeout. Compose metadata identifies the prepared target, not necessarily the running capsule.
 
-Update flow:
-
-```text
-1. Verify new capsule signature.
-2. Verify new capsule checksums.
-3. Check compatibility.
-4. Create pre-update backup.
-5. Verify pre-update backup.
-6. Stage update.
-7. Apply new capsule.
-8. Run migrations if required.
-9. Start updated instance.
-10. Run Security Gate.
-11. Run healthchecks.
-12. Mark update successful only after PASS.
-```
-
-Operator must confirm:
-
-```text
-New capsule is signed
-Pre-update backup completed
-Pre-update backup verification passed
-Compatibility check passed
-Security Gate passed
-Rollback point exists
-```
-
-CLI equivalent:
+No durable cross-request transaction or automatic post-start rollback is implemented by these overlays.
 
 ```bash
-kx capsule verify konnaxion-v14-demo-YYYY.MM.DD.kxcap
-
-kx instance update demo-001 \
-  --capsule konnaxion-v14-demo-YYYY.MM.DD.kxcap \
-  --auto-rollback true
+kx instance update demo-001 --capsule <CAPSULE_FILE>.kxcap
 ```
 
-Success criteria:
-
-```text
-State: running
-Security: PASS
-Health: healthy
-Backup: verified
-Current capsule updated
-Previous capsule kept as rollback point
-```
-
----
+Use the actual capsule path, already imported and verified. Do not use `--skip-backup`; it is rejected by the Agent for updates. No automatic rollback option is implemented in this CLI. For the local direct Agent contract, see DOC-17A.
 
 ### 16.2 Update Failure
 
-If update fails, the Manager may show:
+Do not replay update, force start, restore or expose publicly after `recovery_required` or an unknown timeout. Preserve the original backup and PostgreSQL bind mount; inspect actual container IDs/images/mounts, target Compose metadata, Security Gate, database schema, credentials (without disclosure), and the bounded `data.failure` diagnostic. A successful `prepare_only` result is not a successful deployment.
 
-```text
-State: failed
-State: degraded
-State: rolling_back
-State: security_blocked
-```
-
-Operator action:
-
-```text
-Do not force start.
-Do not expose publicly.
-Wait for automatic capsule rollback if active.
-Check Security Gate result.
-Export support bundle.
-Escalate if rollback fails.
-```
-
-If the update failed before database migrations changed data, capsule rollback is usually enough.
-
-If the update changed database or media state, support may instruct the operator to perform data rollback from the pre-update backup.
+For the specific 2026-12-02 demo-001 incident, use the read-only `Check-KX-Demo001Recovery.ps1` shipped in the AgentConfig overlay. After its success and a restart of the corrected Agent, review and explicitly authorize guarded `instance.start` with `capsule_id` bound to the prepared target, `run_security_gate=true`, `run_readiness_checks=true`, `force_recreate_after_image_load=true`, `repair_fresh_schema_drift=false`. This is a case-specific controlled activation, not a generic resume API. Do not proceed if evidence differs. See [incident ledger](QUALIFICATION_2026-12-02.md) and [recovery note](AGENT_NATIVE_CONFIG_AND_RECOVERY.md). No successful recovery has yet been observed.
 
 ---
 
@@ -1174,7 +1114,7 @@ There are three operator-visible rollback levels:
 
 | Level | Meaning | Default use |
 |---|---|---|
-| Capsule rollback | Return to previous capsule version | First response after failed update |
+| Capsule rollback | Return to previous capsule version | Only after compatibility assessment and authorization |
 | Data rollback | Restore database/media from backup | Only when data changed or became corrupted |
 | Full rollback | Restore capsule reference plus data backup | Last resort after failed update |
 
@@ -1182,7 +1122,7 @@ There are three operator-visible rollback levels:
 
 ### 17.1 Capsule Rollback
 
-Capsule rollback is the safest first rollback.
+Capsule rollback is appropriate only if schema/data compatibility has been assessed and the operator authorizes it.
 
 Use when:
 
@@ -1276,7 +1216,7 @@ Health: healthy
 Network profile remains safe
 ```
 
-Rollback does not replace backups. A rollback path is only safe when backup verification has passed.
+Rollback does not replace backups. Artifact verification is necessary but not sufficient: assess schema compatibility, logical coverage and restore rehearsal before relying on the backup.
 
 ---
 
@@ -1636,7 +1576,7 @@ kx artifact list --composition-candidates
 kx artifact show <ARTIFACT_ID>
 kx artifact remove <ARTIFACT_ID>
 
-kx instance update demo-001 --capsule <CAPSULE_FILE>.kxcap --auto-rollback true
+kx instance update demo-001 --capsule <CAPSULE_FILE>.kxcap
 
 kx instance rollback demo-001 --level capsule
 kx instance rollback demo-001 --level data --from <BACKUP_ID>

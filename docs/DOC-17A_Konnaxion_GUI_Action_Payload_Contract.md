@@ -5,7 +5,7 @@ app_version: v14
 param_version: kx-param-2026.04.30
 status: technical-contract
 owner: Konnaxion
-last_updated: 2026-05-02
+last_updated: 2026-12-02
 depends_on:
   - DOC-16_Konnaxion_Manager_GUI_Technical_Contract.md
   - DOC-17_Konnaxion_GUI_Action_Coverage_Contract.md
@@ -477,6 +477,10 @@ capsule_file
 The file is required so the GUI keeps the same capsule context as deploy/copy operations.
 
 ---
+
+### 3.10 Agent update boundary (2026-12-02)
+
+`POST /v1/instances/update` accepts `instance_id`, `capsule_path`, `create_pre_update_backup` (default true, false rejected), `prepare_only` (default false). The Manager orchestrator explicitly sends `prepare_only=true` and owns subsequent network/gate/start. The direct Agent caller defaults to full activation. Existing instance and distinct imported signed capsule are required. The Agent action result may expose `data.update_phase`: `planned`, `preflight_failed`, `preparation_failed`, `prepared`, `recovery_required`, `completed`; earlier failures can lack phase. `data.previous_capsule_id`, `data.capsule_id`, and `data.pre_update_backup` are returned when available. `completed` includes readiness and database authentication evidence. `data.failure` is bounded to stage, exception type and optional project frames or start status; do not infer missing data or disclose raw exception/command/environment values. `prepared` is not `running`. Do not automatically replay updates. See DOC-08 §19 and [recovery contract](AGENT_NATIVE_CONFIG_AND_RECOVERY.md). This is the Agent boundary, not a new GUI action or a durable transaction protocol.
 
 ## 4. Canonical Droplet Action Sets
 

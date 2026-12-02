@@ -29,3 +29,7 @@ its post-package verification was structural only.
 The focused suite includes real ephemeral Ed25519 keys and small signed test
 archives, positive and negative signature checks, and the post-package contract.
 It does not build Docker images or qualify the user's actual capsule or keys.
+
+## Operator evidence, 2026-12-01
+
+Windows focused suite: 175 passed (one TAR extraction deprecation warning). The actual 1,406,640,183-byte capsule `konnaxion-v14-demo-2026.12.01` passed strict verification and subsequent Agent import/extraction with SHA-256 unchanged. See [dated ledger](QUALIFICATION_2026-12-02.md). No new rebuild was required for the verifier correction.

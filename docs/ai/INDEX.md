@@ -21,6 +21,10 @@
 4. [`docs/BRANCH08_RELEASE_ADMISSION.md`](../../docs/BRANCH08_RELEASE_ADMISSION.md) — SHA-256 `70c63095be6a229b…` dans la capture.
 5. [`pyproject.toml`](../../pyproject.toml) — SHA-256 `6fafe2365286cd36…` dans la capture.
 
+## Contrats actualisés — 2 décembre 2026
+
+Pour le déploiement géré, lire [DOC-00](../DOC-00_Konnaxion_Canonical_Variables.md), [DOC-08](../DOC-08_Konnaxion_Runtime_Docker_Compose.md), [DOC-09](../DOC-09_Konnaxion_Backup_Restore_Rollback.md), [DOC-10](../DOC-10_Konnaxion_Builder_CLI.md), [DOC-14](../DOC-14_Konnaxion_Operator_Guide.md) et [DOC-17A](../DOC-17A_Konnaxion_GUI_Action_Payload_Contract.md). Consulter les notes [secrets](../POSTGRES_CREDENTIAL_SOURCE_OF_TRUTH.md), [update](../SAFE_INSTANCE_UPDATE_LIFECYCLE.md), [signature](../BUILDER_SIGNATURE_VERIFICATION.md), [récupération](../AGENT_NATIVE_CONFIG_AND_RECOVERY.md) et le [registre daté](../QUALIFICATION_2026-12-02.md). Les empreintes historiques ci-dessus ne sont pas des empreintes du checkout corrigé. Une préparation ou une sauvegarde vérifiée ne constitue pas une activation ou un test de restauration.
+
 ## Parcours recommandé pour une intervention assistée par IA
 
 1. Identifier la question, le sous-système concerné et les responsabilités du propriétaire.

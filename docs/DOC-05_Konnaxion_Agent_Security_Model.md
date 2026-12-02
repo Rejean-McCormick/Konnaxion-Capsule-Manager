@@ -6,7 +6,7 @@ app_version: v14
 param_version: kx-param-2026.04.30
 status: draft
 owner: Konnaxion Architecture
-last_updated: 2026-04-30
+last_updated: 2026-12-02
 depends_on:
   - DOC-00_Konnaxion_Canonical_Variables.md
   - DOC-02_Konnaxion_Capsule_Architecture.md
@@ -1010,6 +1010,10 @@ The Agent owns the implementation details and must enforce the policy regardless
 
 ---
 
+### Native path boundary
+
+`CanonicalPath` is for canonical POSIX-style serialization. Convert to native `pathlib.Path` at filesystem and Pydantic settings boundaries. Do not resolve a candidate before checking whether it is a symlink. Agent settings validation does not weaken local/public release admission, Security Gate or secret-redaction rules. See [Agent configuration](AGENT_NATIVE_CONFIG_AND_RECOVERY.md).
+
 ## 19. Update and rollback security
 
 ## 19.1 Immutable capsule rule
@@ -1027,44 +1031,20 @@ The Agent must never patch an imported `.kxcap` in place.
 
 ## 19.2 Approved rollback operations
 
-The Agent may perform only these rollback operations:
-
-```text
-capsule rollback
-data rollback from verified backup
-full instance rollback from verified backup and previous capsule reference
-automatic rollback after failed update
-manual rollback requested by Manager
-```
-
-Default rule:
-
-```text
-capsule rollback first
-data rollback only when schema/data changes require it
-```
-
-The Agent must not automatically roll back data unless the update process marked the database or media as changed.
+Capsule, data and full rollback remain explicit operator-controlled operations. A preparation failure may restore generated control files only. No automatic old-image restart or data restore follows a failed activation; assess schema compatibility, preserve evidence and obtain explicit authorization before rollback.
 
 ## 19.3 Update sequence
 
-Canonical update sequence:
+For the implemented lifecycle (2026-12-02), see [SAFE_INSTANCE_UPDATE_LIFECYCLE](SAFE_INSTANCE_UPDATE_LIFECYCLE.md) and [Agent configuration and recovery](AGENT_NATIVE_CONFIG_AND_RECOVERY.md).
 
-```text
-1. Verify new capsule signature.
-2. Verify new capsule checksums.
-3. Create pre-update backup.
-4. Load only allowlisted images.
-5. Create staged runtime.
-6. Run migrations if required.
-7. Run healthchecks.
-8. Run Security Gate.
-9. Switch current capsule pointer only after validation.
-10. Stop old runtime.
-11. Log update result.
-```
+1. Require an existing instance, a distinct imported signed/checksum-verified capsule, existing canonical credentials and valid Agent settings.
+2. Preserve existing network profile, exposure, host, aliases and expiry. Snapshot generated control files in memory; create and verify the mandatory pre-update logical backup before rewriting controls.
+3. Render controls and run the mandatory Security Gate (PASS or non-blocking WARN with evidence). A preparation failure restores captured controls, or reports recovery required if restoration fails.
+4. Direct Agent update invokes guarded start: load capsule images, enforce release admission, recreate without deleting volumes, authenticate from a one-off Django service and run migrations without fresh-only repair; start services and run readiness and authenticated SQL probes on API, worker and beat.
+5. Report `completed` only after successful start and qualification. The Manager's `prepare_only=true` path returns `prepared` and subsequently owns network, gate and start operations; preparation is not activation.
+6. If start fails, return `recovery_required`, retain the verified backup and require controlled operator recovery. Do not automatically restore data or restart old images against a potentially changed schema. Do not blindly retry a timeout. Compose metadata identifies the prepared target, not necessarily the running capsule.
 
-If validation fails before the capsule pointer switch, the Agent must discard the staged runtime and keep the current instance unchanged.
+No durable cross-request transaction or automatic post-start rollback is implemented by these overlays.
 
 ## 19.4 Rollback sequence
 
@@ -1366,7 +1346,7 @@ no arbitrary Docker control
 no embedded secrets
 signed capsules only
 Security Gate before runtime
-automatic rollback where possible
+controlled recovery after activation failure; control-file restoration before activation where possible
 ```
 
 If a configuration is convenient but unsafe, the Agent must reject it.

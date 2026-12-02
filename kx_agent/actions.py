@@ -828,6 +828,16 @@ def handle_instance_update(request: ActionRequest) -> ActionResult:
             "instance_id": instance_id, "previous_capsule_id": previous,
             "capsule_id": capsule_id, "update_phase": "planned", "prepare_only": prepare_only,
         })
+    # Validate actual settings before altering any generated control files.
+    from kx_agent.config import get_agent_config
+    try:
+        get_agent_config()
+    except Exception as exc:
+        return ActionResult(action=request.normalized_action(), status=ActionStatus.FAILED,
+                            request_id=request.request_id, message="Update configuration preflight failed; no changes applied.",
+                            data={"instance_id": instance_id, "capsule_id": capsule_id,
+                                  "previous_capsule_id": previous, "update_phase": "preflight_failed",
+                                  "failure": _update_failure_detail("agent_config", exc=exc)})
     signature, checksums, _ = _verify_capsule(capsule_id)
     if not signature or not checksums:
         raise SecurityGateBlockingError("Update requires an imported, signed, checksum-verified capsule.")
@@ -871,10 +881,12 @@ def handle_instance_update(request: ActionRequest) -> ActionResult:
         return ActionRequest(action=action.value, params=values, request_id=request.request_id,
                              actor=request.actor, require_security_gate=True)
 
+    failure_stage = "runtime_render"
     try:
         rendered = handle_instance_create(delegated(AgentActionName.INSTANCE_CREATE, params))
         if rendered.status != ActionStatus.SUCCEEDED:
             raise AgentError("Runtime rendering failed.")
+        failure_stage = "security_gate"
         security = handle_security_check(delegated(AgentActionName.SECURITY_CHECK, {
             "instance_id": instance_id, "capsule_id": capsule_id, "blocking": True,
         }))
@@ -888,14 +900,17 @@ def handle_instance_update(request: ActionRequest) -> ActionResult:
         except Exception:
             return ActionResult(action=request.normalized_action(), status=ActionStatus.FAILED,
                                 request_id=request.request_id, message="Update preparation failed; control-file recovery required.",
-                                data={**data, "update_phase": "recovery_required", "configuration_restored": False})
+                                data={**data, "update_phase": "recovery_required", "configuration_restored": False,
+                                      "failure": _update_failure_detail(failure_stage, exc=exc)})
         return ActionResult(action=request.normalized_action(),
                             status=ActionStatus.BLOCKED if isinstance(exc, SecurityGateBlockingError) else ActionStatus.FAILED,
                             request_id=request.request_id, message="Update preparation failed; previous control files restored.",
-                            data={**data, "update_phase": "preparation_failed", "configuration_restored": True})
+                            data={**data, "update_phase": "preparation_failed", "configuration_restored": True,
+                                  "failure": _update_failure_detail(failure_stage, exc=exc)})
     if prepare_only:
         return ActionResult.succeeded(request, message="Update prepared; runtime start and qualification remain pending.",
                                       data={**data, "update_phase": "prepared"})
+    started = None
     try:
         started = handle_instance_start(delegated(AgentActionName.INSTANCE_START, {
             "instance_id": instance_id, "capsule_id": capsule_id, "run_security_gate": True,
@@ -904,16 +919,51 @@ def handle_instance_update(request: ActionRequest) -> ActionResult:
         }))
         if started.status != ActionStatus.SUCCEEDED:
             raise AgentError("Updated runtime startup or readiness failed.")
-    except Exception:
+    except Exception as exc:
         # Migrations may have committed. Do not switch old code back against a
         # potentially new schema or automatically overwrite live data.
         return ActionResult(action=request.normalized_action(), status=ActionStatus.FAILED,
                             request_id=request.request_id, message="Update failed after preparation; verified backup retained for controlled recovery.",
-                            data={**data, "state": "failed", "update_phase": "recovery_required"})
+                            data={**data, "state": "failed", "update_phase": "recovery_required",
+                                  "failure": _update_failure_detail("runtime_start", exc=exc, result=started)})
     return ActionResult.succeeded(request, message="Instance updated and qualified.",
                                   data={**data, "state": "running", "update_phase": "completed",
                                         "database_authentication": started.data.get("database_authentication"),
                                         "readiness": started.data.get("readiness")})
+
+
+def _update_failure_detail(stage: str, *, exc: Exception, result: ActionResult | None = None) -> dict[str, Any]:
+    """Bounded diagnostic: never export exception values, command output or env."""
+    detail: dict[str, Any] = {"stage": stage, "exception_type": type(exc).__name__}
+    if result is not None:
+        detail["start_status"] = result.status.value
+        # A failed start carries command output and may include secrets. Keep
+        # only fixed stage identifiers inferred from the Agent-owned message.
+        message = result.message or ""
+        for marker, phase in (("loading capsule images", "image_load"),
+                              ("recreating containers", "compose_down"),
+                              ("database migrations", "migrations"),
+                              ("schema drift", "migrations"),
+                              ("readiness checks failed", "readiness"),
+                              ("database authentication failed", "database_authentication")):
+            if marker in message:
+                detail["stage"] = phase
+                break
+        else:
+            detail["stage"] = "runtime_start_result"
+    else:
+        # Source locations (no local variables, paths or exception messages).
+        frames = []
+        tb = exc.__traceback__
+        while tb is not None:
+            module = tb.tb_frame.f_globals.get("__name__", "")
+            if module.startswith(("kx_agent.", "kx_shared.")):
+                frames.append({"module": module, "function": tb.tb_frame.f_code.co_name,
+                               "line": tb.tb_lineno})
+            tb = tb.tb_next
+        if frames:
+            detail["source_frames"] = frames[-8:]
+    return detail
 
 
 def _snapshot_update_files(paths: list[Path]) -> dict[Path, tuple[bytes, int] | None]:

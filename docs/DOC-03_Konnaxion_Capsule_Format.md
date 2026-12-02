@@ -963,13 +963,7 @@ curl inside an image that does not include curl
 shell pipelines that assume bash in an sh-only image
 ```
 
-Canonical Django runtime healthcheck:
-
-```text
-python -c "import socket; sock=socket.create_connection(('127.0.0.1',5000),5); sock.close()"
-```
-
-The Django healthcheck validates that Gunicorn/Uvicorn is listening. Public HTTP route validation is a separate Traefik route check.
+The generated Django API healthcheck requires both a Python socket connection to `127.0.0.1:5000` and an authenticated Django `SELECT 1` returning `(1,)`. It exits nonzero on failure without printing the exception. The generated probe uses a 30s interval, 15s timeout and 10 retries. It does not establish migration/schema coherence or public route readiness. Qualified start additionally checks SQL in the actual API, Celery worker and Celery Beat services.
 
 ### 15.2 Route check classification
 
@@ -1337,36 +1331,22 @@ allowed_images_only
 public_host_valid
 ```
 
+### Verification boundary (2026-12-02)
+
+The Builder uses the existing Ed25519 envelope and canonical length-prefixed manifest/checksums payload. A supplied trusted public PEM activates native verification for archive and extracted-root checks. Required verification fails closed with missing/invalid key, signature, digest, fingerprint or envelope. Signed post-build verification uses the supplied public key or derives it from the signing key; required verification cannot be bypassed with `--no-verify` or `--unsigned`. See [Builder signature verification](BUILDER_SIGNATURE_VERIFICATION.md) and DOC-10.
+
 ## 25. Update semantics
 
-A capsule update must never modify a running instance blindly.
+For the implemented lifecycle (2026-12-02), see [SAFE_INSTANCE_UPDATE_LIFECYCLE](SAFE_INSTANCE_UPDATE_LIFECYCLE.md) and [Agent configuration and recovery](AGENT_NATIVE_CONFIG_AND_RECOVERY.md).
 
-Required update flow:
+1. Require an existing instance, a distinct imported signed/checksum-verified capsule, existing canonical credentials and valid Agent settings.
+2. Preserve existing network profile, exposure, host, aliases and expiry. Snapshot generated control files in memory; create and verify the mandatory pre-update logical backup before rewriting controls.
+3. Render controls and run the mandatory Security Gate (PASS or non-blocking WARN with evidence). A preparation failure restores captured controls, or reports recovery required if restoration fails.
+4. Direct Agent update invokes guarded start: load capsule images, enforce release admission, recreate without deleting volumes, authenticate from a one-off Django service and run migrations without fresh-only repair; start services and run readiness and authenticated SQL probes on API, worker and beat.
+5. Report `completed` only after successful start and qualification. The Manager's `prepare_only=true` path returns `prepared` and subsequently owns network, gate and start operations; preparation is not activation.
+6. If start fails, return `recovery_required`, retain the verified backup and require controlled operator recovery. Do not automatically restore data or restart old images against a potentially changed schema. Do not blindly retry a timeout. Compose metadata identifies the prepared target, not necessarily the running capsule.
 
-```text
-1. Import new capsule.
-2. Verify new capsule.
-3. Compare compatibility.
-4. Backup current instance database and media.
-5. Create update transaction.
-6. Stop affected services.
-7. Switch images/config.
-8. Run migrations.
-9. Start services.
-10. Run healthchecks.
-11. Mark update complete.
-```
-
-If healthchecks fail:
-
-```text
-1. Stop new services.
-2. Restore previous capsule reference.
-3. Restore previous runtime configuration.
-4. Restart old services.
-5. Mark update as failed.
-6. Preserve logs for inspection.
-```
+No durable cross-request transaction or automatic post-start rollback is implemented by these overlays.
 
 ## 26. Rollback metadata
 

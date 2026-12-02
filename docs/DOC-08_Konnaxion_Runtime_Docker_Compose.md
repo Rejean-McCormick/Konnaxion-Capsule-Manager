@@ -655,13 +655,25 @@ services:
     privileged: false
     pull_policy: never
     healthcheck:
+      # Illustrative rendering of kx_agent.runtime.compose.django_socket_healthcheck
       test:
-        [
-          "CMD-SHELL",
-          "python -c \"import socket; sock=socket.create_connection(('127.0.0.1',5000),5); sock.close()\""
-        ]
+        - CMD
+        - python
+        - -c
+        - |-
+          import socket, sys
+          try:
+              with socket.create_connection(('127.0.0.1',5000),5): pass
+              import django
+              django.setup()
+              from django.db import connection
+              with connection.cursor() as cursor:
+                  cursor.execute('SELECT 1')
+                  if cursor.fetchone() != (1,): sys.exit(1)
+          except Exception:
+              sys.exit(1)
       interval: 30s
-      timeout: 5s
+      timeout: 15s
       retries: 10
 
   media-nginx:
@@ -1170,7 +1182,7 @@ Konnaxion Agent must start services in this order:
 17. Mark instance as running only when readiness has no blocking failures.
 ```
 
-For dependencies that require Django health, the healthcheck must use a robust local socket check, not `wget`.
+The generated Django API healthcheck requires both a Python socket connection to `127.0.0.1:5000` and an authenticated Django `SELECT 1` returning `(1,)`. It exits nonzero on failure without printing the exception. The generated probe uses a 30s interval, 15s timeout and 10 retries. It does not establish migration/schema coherence or public route readiness. Qualified start additionally checks SQL in the actual API, Celery worker and Celery Beat services.
 
 Equivalent CLI flow:
 
@@ -1187,7 +1199,7 @@ kx instance status demo-001
 
 ## 17. Migration flow
 
-Migrations must run as a one-off job.
+Migrations must run as a one-off job. Canonical dotenv normalization is followed by a one-off authenticated Django SQL probe; normal migrations never issue `ALTER ROLE`. Missing success or authentication failure blocks migrations.
 
 ```bash
 docker compose --profile jobs run --rm kx-migrate
@@ -1262,38 +1274,22 @@ old sudoers fragments
 
 ## 19. Update and rollback flow
 
-Each update uses a new immutable capsule.
+For the implemented lifecycle (2026-12-02), see [SAFE_INSTANCE_UPDATE_LIFECYCLE](SAFE_INSTANCE_UPDATE_LIFECYCLE.md) and [Agent configuration and recovery](AGENT_NATIVE_CONFIG_AND_RECOVERY.md).
 
-```text
-current capsule:  konnaxion-v14-demo-2026.04.30.kxcap
-next capsule:     konnaxion-v14-demo-2026.05.07.kxcap
-```
+1. Require an existing instance, a distinct imported signed/checksum-verified capsule, existing canonical credentials and valid Agent settings.
+2. Preserve existing network profile, exposure, host, aliases and expiry. Snapshot generated control files in memory; create and verify the mandatory pre-update logical backup before rewriting controls.
+3. Render controls and run the mandatory Security Gate (PASS or non-blocking WARN with evidence). A preparation failure restores captured controls, or reports recovery required if restoration fails.
+4. Direct Agent update invokes guarded start: load capsule images, enforce release admission, recreate without deleting volumes, authenticate from a one-off Django service and run migrations without fresh-only repair; start services and run readiness and authenticated SQL probes on API, worker and beat.
+5. Report `completed` only after successful start and qualification. The Manager's `prepare_only=true` path returns `prepared` and subsequently owns network, gate and start operations; preparation is not activation.
+6. If start fails, return `recovery_required`, retain the verified backup and require controlled operator recovery. Do not automatically restore data or restart old images against a potentially changed schema. Do not blindly retry a timeout. Compose metadata identifies the prepared target, not necessarily the running capsule.
 
-Update sequence:
-
-```text
-1. Verify new capsule.
-2. Verify required image archives.
-3. Backup current instance.
-4. Stop frontend-next, celeryworker, celerybeat.
-5. Load new images from capsule.
-6. Render updated env and compose.
-7. Preserve canonical network profile host and aliases unless the operator changes them.
-8. Run migrations.
-9. Verify migration/schema coherence; never auto-repair migration history on an update.
-10. Start new services.
-11. Run runtime and application-readiness healthchecks.
-12. If healthy, mark new capsule current.
-13. If unhealthy, rollback to previous capsule.
-```
-
-Rollback command:
+No durable cross-request transaction or automatic post-start rollback is implemented by these overlays.
 
 ```bash
-kx instance rollback demo-001
+kx instance update demo-001 --capsule <CAPSULE_FILE>.kxcap
 ```
 
----
+Use the actual capsule path, already imported and verified. Do not use `--skip-backup`; it is rejected by the Agent for updates. No automatic rollback option is implemented in this CLI. For the local direct Agent contract, see DOC-17A.
 
 ## 20. Security requirements
 
@@ -1401,7 +1397,7 @@ The final validation must prove that only Traefik publishes ports.
 | --------------- | ------------------------------------------------ |
 | `traefik`       | Traefik ping or container running                |
 | `frontend-next` | Node HTTP request to `http://127.0.0.1:3000/`    |
-| `django-api`    | Python socket connect to `127.0.0.1:5000`        |
+| `django-api`    | Local Python socket + authenticated Django `SELECT 1` |
 | `postgres`      | `pg_isready`                                     |
 | `redis`         | `redis-cli ping`                                 |
 | `media-nginx`   | `nginx -t` or container running                  |
@@ -1657,7 +1653,7 @@ Verify must fail if manifest/compose requires images that are absent.
 [PASS] /admin/ routes to django-api
 [PASS] /media/ routes to media-nginx
 [PASS] frontend-next runs without runtime pnpm/Corepack download
-[PASS] django-api becomes healthy using robust socket healthcheck
+[PASS] django-api listener and authenticated SQL healthcheck pass
 [PASS] Traefik uses file provider and no Docker socket
 [PASS] KX_HOST is correct for selected network profile
 [PASS] KX_HOST_ALIASES are optional but correctly routed when present

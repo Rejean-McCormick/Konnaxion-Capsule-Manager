@@ -6,7 +6,7 @@ app_version: v14
 param_version: kx-param-2026.04.30
 status: draft
 owner: Konnaxion Architecture
-last_updated: 2026-04-30
+last_updated: 2026-12-02
 depends_on:
   - DOC-00_Konnaxion_Canonical_Variables.md
   - DOC-02_Konnaxion_Capsule_Architecture.md
@@ -65,7 +65,7 @@ database restore
 media restore
 restore into new instance
 health validation after restore
-automatic rollback after failed update
+controlled recovery after failed activation
 backup retention
 backup verification
 disaster recovery
@@ -426,7 +426,7 @@ Example:
 
 ## 9. Backup Manifest Schema
 
-Canonical `backup-manifest.yaml`:
+Legacy/design example `backup-manifest.yaml` (current executor writes JSON; see §11):
 
 ```yaml
 schema_version: kx-backup-manifest-v1
@@ -524,35 +524,9 @@ and no partial backup should be promoted to a valid backup set.
 
 ## 11. Backup Postflight
 
-After backup, the Agent must verify:
+The current executor (`kx_agent/backups/executor.py`) emits `backup-manifest.json` (`kx-backup-manifest-v1`) with artifact SHA-256 checksums, `postgres.dump` (custom logical dump), `media.tar.zst`, `env.tar.zst` (redacted metadata, not restorable secrets) and `logs.tar.zst`. The preceding YAML/layout examples are design or legacy examples, not the current executor's emitted layout. A separate `checksums.txt` is optional legacy material; canonical checksums are embedded in JSON. Verification checks required artifacts and their hashes; `verified` / `verification.backup_verified=true` does not establish a restore rehearsal or application-wide atomic snapshot.
 
-```text
-postgres.dump exists
-media archive exists or is explicitly empty
-manifest exists
-checksums file exists
-checksums match
-backup size is non-zero unless instance is empty
-backup log contains no secrets
-backup set is marked verified
-```
-
-Postflight status values:
-
-```text
-PASS
-WARN
-FAIL_BLOCKING
-```
-
-A backup set is valid only when:
-
-```text
-backup-manifest.yaml exists
-checksums.sha256 exists
-verification.backup_verified=true
-postflight status is PASS
-```
+Before relying on a backup for recovery, inspect `pg_restore --list` without restoring, compare expected schema/table presence and data scope with the source, and qualify a restore in an isolated target. A small valid dump may represent an empty database; absence of tables is not proof of historical absence of data. Preserve canonical secrets separately under restricted access; do not publish backup/log contents. Do not restore live data based on the artifact verdict alone.
 
 ---
 
@@ -833,14 +807,7 @@ Rollback has three levels:
 | 2 | Data rollback | Restores database/media backup |
 | 3 | Full instance rollback | Restores capsule reference + database + media |
 
-Default rollback after failed update:
-
-```text
-capsule rollback first
-data rollback only if migrations or data writes changed state
-```
-
-The Manager must not automatically roll back data unless the update process marked the database as changed.
+Default after failed update: preserve backup and evidence, determine whether activation/migrations began, and obtain explicit operator authorization before any rollback. An automatic restore or old-image restart is not part of the corrected lifecycle.
 
 ---
 
@@ -924,31 +891,24 @@ simple capsule rollback did not recover the instance
 
 ---
 
-## 22. Update With Automatic Rollback
+## 22. Update and Controlled Recovery
 
-Every capsule update must follow this safe sequence:
+For the implemented lifecycle (2026-12-02), see [SAFE_INSTANCE_UPDATE_LIFECYCLE](SAFE_INSTANCE_UPDATE_LIFECYCLE.md) and [Agent configuration and recovery](AGENT_NATIVE_CONFIG_AND_RECOVERY.md).
 
-```text
-1. Verify new capsule signature.
-2. Create pre-update backup.
-3. Stop write-heavy services if needed.
-4. Apply new capsule.
-5. Start services.
-6. Run migrations.
-7. Run Security Gate.
-8. Run healthchecks.
-9. If PASS, mark new capsule current.
-10. If FAIL_BLOCKING, rollback to previous capsule.
-11. If database changed, request or execute data rollback according to policy.
-```
+1. Require an existing instance, a distinct imported signed/checksum-verified capsule, existing canonical credentials and valid Agent settings.
+2. Preserve existing network profile, exposure, host, aliases and expiry. Snapshot generated control files in memory; create and verify the mandatory pre-update logical backup before rewriting controls.
+3. Render controls and run the mandatory Security Gate (PASS or non-blocking WARN with evidence). A preparation failure restores captured controls, or reports recovery required if restoration fails.
+4. Direct Agent update invokes guarded start: load capsule images, enforce release admission, recreate without deleting volumes, authenticate from a one-off Django service and run migrations without fresh-only repair; start services and run readiness and authenticated SQL probes on API, worker and beat.
+5. Report `completed` only after successful start and qualification. The Manager's `prepare_only=true` path returns `prepared` and subsequently owns network, gate and start operations; preparation is not activation.
+6. If start fails, return `recovery_required`, retain the verified backup and require controlled operator recovery. Do not automatically restore data or restart old images against a potentially changed schema. Do not blindly retry a timeout. Compose metadata identifies the prepared target, not necessarily the running capsule.
 
-Canonical command:
+No durable cross-request transaction or automatic post-start rollback is implemented by these overlays.
 
 ```bash
-kx instance update <KX_INSTANCE_ID> \
-  --capsule konnaxion-v14-demo-2026.05.01.kxcap \
-  --auto-rollback true
+kx instance update demo-001 --capsule <CAPSULE_FILE>.kxcap
 ```
+
+Use the actual capsule path, already imported and verified. Do not use `--skip-backup`; it is rejected by the Agent for updates. No automatic rollback option is implemented in this CLI. For the local direct Agent contract, see DOC-17A.
 
 ---
 
@@ -1437,7 +1397,7 @@ Security Gate integration
 ```text
 pre-update backup
 capsule rollback
-automatic rollback on healthcheck failure
+controlled recovery on activation/healthcheck failure; no automatic data restore
 ```
 
 ### Phase 4 — Manager UI
@@ -1470,7 +1430,7 @@ restore drills
 | Postgres dump format | `custom` preferred. |
 | Restore into same instance | Supported, but restore-new is safer. |
 | Public demo backup behavior | Same as private; no secrets in backup. |
-| Automatic data rollback | Only if update marks database as changed. |
+| Automatic data rollback | Not performed by the corrected update path; explicit recovery decision required. |
 | Canonical backup CLI location | Add runtime backup commands to DOC-00; keep DOC-10 builder-only unless CLI scope changes. |
 
 ---

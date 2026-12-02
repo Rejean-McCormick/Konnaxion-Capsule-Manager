@@ -6,7 +6,7 @@ app_version: v14
 param_version: kx-param-2026.04.30
 status: draft
 owner: Konnaxion Architecture
-last_updated: 2026-05-01
+last_updated: 2026-12-02
 depends_on:
   - DOC-00_Konnaxion_Canonical_Variables.md
   - DOC-02_Konnaxion_Capsule_Architecture.md
@@ -1217,28 +1217,22 @@ A Konnaxion Instance is not considered fully installed until backup verification
 
 ## 22. Update instance
 
-Update requires a new signed capsule.
+For the implemented lifecycle (2026-12-02), see [SAFE_INSTANCE_UPDATE_LIFECYCLE](SAFE_INSTANCE_UPDATE_LIFECYCLE.md) and [Agent configuration and recovery](AGENT_NATIVE_CONFIG_AND_RECOVERY.md).
+
+1. Require an existing instance, a distinct imported signed/checksum-verified capsule, existing canonical credentials and valid Agent settings.
+2. Preserve existing network profile, exposure, host, aliases and expiry. Snapshot generated control files in memory; create and verify the mandatory pre-update logical backup before rewriting controls.
+3. Render controls and run the mandatory Security Gate (PASS or non-blocking WARN with evidence). A preparation failure restores captured controls, or reports recovery required if restoration fails.
+4. Direct Agent update invokes guarded start: load capsule images, enforce release admission, recreate without deleting volumes, authenticate from a one-off Django service and run migrations without fresh-only repair; start services and run readiness and authenticated SQL probes on API, worker and beat.
+5. Report `completed` only after successful start and qualification. The Manager's `prepare_only=true` path returns `prepared` and subsequently owns network, gate and start operations; preparation is not activation.
+6. If start fails, return `recovery_required`, retain the verified backup and require controlled operator recovery. Do not automatically restore data or restart old images against a potentially changed schema. Do not blindly retry a timeout. Compose metadata identifies the prepared target, not necessarily the running capsule.
+
+No durable cross-request transaction or automatic post-start rollback is implemented by these overlays.
 
 ```bash
-kx capsule import ./konnaxion-v14-demo-2026.05.01.kxcap
-kx instance update demo-001 --capsule konnaxion-v14-demo-2026.05.01
+kx instance update demo-001 --capsule <CAPSULE_FILE>.kxcap
 ```
 
-Update flow:
-
-```text
-1. Verify new capsule.
-2. Run Security Gate pre-check.
-3. Backup current instance.
-4. Stop app services.
-5. Apply new capsule references.
-6. Run migrations.
-7. Start services.
-8. Run healthchecks.
-9. Mark update complete.
-```
-
-If healthcheck fails, rollback begins automatically.
+Use the actual capsule path, already imported and verified. Do not use `--skip-backup`; it is rejected by the Agent for updates. No automatic rollback option is implemented in this CLI. For the local direct Agent contract, see DOC-17A.
 
 ---
 
@@ -1470,6 +1464,10 @@ Do not bypass.
 ```
 
 ---
+
+### Windows local preflight (2026-12-02)
+
+Use PS7 with explicit absolute checkout/runtime paths and trusted key path, `uv run --offline` from the Manager checkout. Test in an isolated process/session without inherited `KX_ROOT` / `KX_RUNTIME_ROOT` when testing default paths. Restore session variables after tests. Stop only the local Agent/Manager processes and restart via `StartCapsuleManager.bat` after source fixes; compare `/v1/agent/info` root as a native normalized path, not raw string. Verify signature strictly before import (DOC-10). Never use development Compose to repair a managed runtime. If prepared activation fails, follow DOC-14 §16.2; do not retry automatically.
 
 ## 28.3 Database migration fails
 

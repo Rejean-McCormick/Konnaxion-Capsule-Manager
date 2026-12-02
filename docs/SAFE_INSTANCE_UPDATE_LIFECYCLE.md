@@ -31,3 +31,7 @@ Local Python execution with mocked Docker/backup operations: 19 new regression t
 The production `secrets.instance_env_dir` returns `CanonicalPath`, not `pathlib.Path`. Convert it once, in `handle_instance_update`, before assembling the control-file snapshot. Do not resolve the file paths before the existing symlink check: resolving would hide a link. Canonical serialization remains unchanged. Both canonical env and state/env mirror paths then use native filesystem operations throughout snapshot and restoration.
 
 Regression fixture now calls the actual canonical path helper with a temporary instance root. Before this fix: 9 failed with the reported AttributeError, 14 passed. After: 23 passed, including mirror restoration and rejection of symlinks and directories before backup. The previous update-lifecycle suite plus constants tests: 148 passed in the Linux authoring environment. Docker and Windows execution remain unqualified here. On Windows, symlink tests may skip if creation is not permitted. No capsule rebuild is needed for this Agent-only fix.
+
+## Subsequent settings fix and Windows evidence
+
+AgentConfig adds native Pydantic path conversion, prevalidation and bounded failure diagnostics. The Windows suites passed 107/107 (UpdateLifecycle), 148/148 (NativePath, isolated default-path tests) and 160/160 (AgentConfig). See [dated ledger](QUALIFICATION_2026-12-02.md) for the failed real activation and pending recovery.

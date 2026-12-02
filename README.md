@@ -27,6 +27,10 @@ See [Netcup pre-production and verification checklist](docs/NETCUP_PREPRODUCTION
 
 ---
 
+## Local managed-runtime evidence — 2026-12-02
+
+Five source overlays are installed and the latest Windows suite passed 160 tests. Real capsule signing/import succeeded; activation failed before container recreation and is not yet qualified. Read the [dated ledger](docs/QUALIFICATION_2026-12-02.md), [runtime contract](docs/DOC-08_Konnaxion_Runtime_Docker_Compose.md), and [controlled recovery guide](docs/AGENT_NATIVE_CONFIG_AND_RECOVERY.md). No release/public approval is implied. Earlier version notes below are retained as history.
+
 # Konnaxion Capsule Manager Patch v1.12.2
 
 Purpose: make the Konnaxion Worlds data plane configuration persistent in Manager-generated runtime environments.

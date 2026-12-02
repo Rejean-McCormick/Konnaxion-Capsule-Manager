@@ -6,7 +6,7 @@ app_version: v14
 param_version: kx-param-2026.04.30
 status: canonical-draft
 owner: Konnaxion
-last_updated: 2026-04-30
+last_updated: 2026-12-02
 depends_on: []
 ---
 
@@ -457,6 +457,8 @@ POSTGRES_USER=konnaxion
 POSTGRES_PASSWORD=<GENERATED_ON_INSTALL>
 ```
 
+**Credential authority (2026-12-02).** In the instance `env/`, `postgres.env` owns `POSTGRES_*`; `django.env` contains the derived, escaped `DATABASE_URL`; `runtime.env` is a compatibility aggregate. `state/env` mirrors never override canonical credentials. Missing canonical credentials on an existing instance block update. Normal migrations do not rotate the role password. See [credential source of truth](POSTGRES_CREDENTIAL_SOURCE_OF_TRUTH.md).
+
 ## 12.3 Redis and Celery
 
 ```env
@@ -596,11 +598,13 @@ Backup statuses are **resource statuses**, not Konnaxion Instance states.
 | Backup record created | `created` |
 | Backup running | `running` |
 | Backup verification running | `verifying` |
-| Backup verified and usable | `verified` |
+| Backup artifacts verified (not a restore rehearsal) | `verified` |
 | Backup failed | `failed` |
 | Backup expired by retention policy | `expired` |
 | Backup deleted | `deleted` |
 | Backup quarantined by safety check | `quarantined` |
+
+Update phases are action-result metadata, not new instance-state enum values: `planned`, `preflight_failed`, `preparation_failed`, `prepared`, `recovery_required`, `completed`. Early rejection may have no phase. `prepared` does not mean running. See DOC-08 §19 and DOC-17A.
 
 ## 14.2 Canonical Restore Resource Statuses
 

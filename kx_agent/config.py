@@ -94,7 +94,7 @@ class AgentConfig(BaseSettings):
     # ------------------------------------------------------------------
 
     KX_BACKUP_ENABLED: bool = True
-    KX_BACKUP_ROOT: Path = KX_BACKUPS_ROOT
+    KX_BACKUP_ROOT: Path = Path(KX_BACKUPS_ROOT)
     KX_BACKUP_RETENTION_DAYS: int = Field(default=14, ge=1)
     KX_DAILY_BACKUP_RETENTION_DAYS: int = Field(default=14, ge=1)
     KX_WEEKLY_BACKUP_RETENTION_WEEKS: int = Field(default=8, ge=1)
@@ -106,9 +106,9 @@ class AgentConfig(BaseSettings):
     # Filesystem roots
     # ------------------------------------------------------------------
 
-    KX_AGENT_DIR: Path = KX_AGENT_DIR
-    KX_CAPSULES_DIR: Path = KX_CAPSULES_DIR
-    KX_INSTANCES_DIR: Path = KX_INSTANCES_DIR
+    KX_AGENT_DIR: Path = Path(KX_AGENT_DIR)
+    KX_CAPSULES_DIR: Path = Path(KX_CAPSULES_DIR)
+    KX_INSTANCES_DIR: Path = Path(KX_INSTANCES_DIR)
 
     # ------------------------------------------------------------------
     # Host and compose
@@ -165,31 +165,31 @@ class AgentConfig(BaseSettings):
     def instance_root(self) -> Path:
         """Canonical instance root."""
 
-        return instance_root(self.instance_id)
+        return Path(instance_root(self.instance_id))
 
     @property
     def instance_env_dir(self) -> Path:
         """Canonical instance env directory."""
 
-        return instance_env_dir(self.instance_id)
+        return Path(instance_env_dir(self.instance_id))
 
     @property
     def instance_state_dir(self) -> Path:
         """Canonical instance state directory."""
 
-        return instance_state_dir(self.instance_id)
+        return Path(instance_state_dir(self.instance_id))
 
     @property
     def compose_file(self) -> Path:
         """Canonical runtime Docker Compose file path."""
 
-        return self.KX_COMPOSE_FILE or instance_compose_file(self.instance_id)
+        return self.KX_COMPOSE_FILE or Path(instance_compose_file(self.instance_id))
 
     @property
     def backup_root(self) -> Path:
         """Canonical backup root for the active instance."""
 
-        return instance_backup_root(self.instance_id)
+        return Path(instance_backup_root(self.instance_id))
 
     def require_public_expiry(self) -> None:
         """Raise when public temporary mode is enabled without an expiry."""

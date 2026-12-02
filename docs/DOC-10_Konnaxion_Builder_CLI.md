@@ -5,7 +5,7 @@ app_version: v14
 param_version: kx-param-2026.04.30
 status: canonical-draft
 owner: Konnaxion
-last_updated: 2026-05-02
+last_updated: 2026-12-02
 depends_on:
   - DOC-00_Konnaxion_Canonical_Variables.md
   - DOC-03_Konnaxion_Capsule_Format.md
@@ -738,15 +738,12 @@ Verify a `.kxcap` file before import, distribution, or installation.
 
 ## 12.2 Syntax
 
-```bash
-kx capsule verify ./dist/capsules/konnaxion-v14-demo-2026.05.02.kxcap
+```powershell
+uv run --offline python -m kx_builder.main capsule verify `
+    $capsulePath --strict --public-key-file $publicKey --require-signature-verifier
 ```
 
-Compatibility form:
-
-```bash
-uv run kx-builder capsule verify C:\mycode\Konnaxion\runtime\capsules\konnaxion-v14-demo-2026.05.02.kxcap
-```
+The older `kx capsule verify` examples elsewhere in this document describe structural/compatibility inspection and are not strict cryptographic proof. Use the explicit Builder command above for admission evidence. Set both paths explicitly in the Capsule Manager checkout; the key must be the trusted Ed25519 public PEM. A valid signature is required for signed deployment artifacts. Structural checks alone do not establish cryptographic authenticity.
 
 ## 12.3 Required Checks
 
@@ -769,7 +766,7 @@ all listed image archive checksums match images.yaml
 checksums.txt exists
 all checksums match
 signature.sig exists
-signature is valid when verifier provided
+signature is cryptographically valid with trusted public PEM when required; missing verifier fails closed
 no forbidden secrets are present
 no forbidden public ports are declared
 no Docker socket mount is declared
@@ -1386,6 +1383,8 @@ sha256  images/celerybeat.oci.tar
 sha256  images/media-nginx.oci.tar
 ```
 
+Signed builds with verification enabled must cryptographically verify the packaged artifact. Required signature verification cannot be disabled by `--no-verify` or `--unsigned`. The verifier uses the supplied public PEM or the public key derived from the signing private key. Existing signed artifacts may be strictly reverified without rebuilding. See [implementation and qualification note](BUILDER_SIGNATURE_VERIFICATION.md).
+
 ## 23.2 Signature
 
 The Builder must generate:
@@ -1394,7 +1393,7 @@ The Builder must generate:
 signature.sig
 ```
 
-The signature must cover:
+The current Ed25519 envelope signs the canonical length-prefixed manifest/checksums payload. The checksums bind the covered artifact contents, including (subject to the manifest/checksum contract):
 
 ```text
 checksums.txt
