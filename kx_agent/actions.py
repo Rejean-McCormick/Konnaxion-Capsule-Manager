@@ -815,7 +815,8 @@ def handle_instance_update(request: ActionRequest) -> ActionResult:
         raise AgentError("Cannot determine the previous capsule identity.")
     if previous == capsule_id:
         raise AgentError("Update requires a distinct capsule identity; do not overwrite the previous release.")
-    env_dir = secrets.instance_env_dir(instance_id)
+    # CanonicalPath is for stable rendering; snapshot/rollback require native filesystem paths.
+    env_dir = Path(secrets.instance_env_dir(instance_id))
     # Existing canonical credentials must be recoverable, never recreated.
     for filename, key in ((secrets.POSTGRES_ENV_FILE, secrets.POSTGRES_PASSWORD),
                           (secrets.DJANGO_ENV_FILE, secrets.DJANGO_SECRET_KEY)):

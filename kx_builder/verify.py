@@ -1287,6 +1287,25 @@ def _verify_signature(
         )
         return
 
+    if signature_verifier is None and public_key is not None:
+        # The native Builder envelope uses Ed25519. Reuse the canonical
+        # signature implementation rather than a second signing format.
+        try:
+            from kx_builder.signature import require_cryptography, verify_signature_bytes
+
+            key = require_cryptography()["load_pem_public_key"](public_key)
+            result = verify_signature_bytes(
+                archive.read_bytes("manifest.yaml"),
+                archive.read_bytes("checksums.txt"),
+                archive.read_bytes("signature.sig"),
+                key,
+            )
+            if not result.valid:
+                fail("signature_invalid", "Capsule signature verification failed", "signature.sig")
+        except Exception:
+            fail("signature_invalid", "Capsule signature or public key is invalid", "signature.sig")
+        return
+
     if signature_verifier is None:
         if require_signature_verifier:
             fail(

@@ -2922,12 +2922,17 @@ def _looks_like_capsule_staging(path: Path) -> bool:
     return REQUIRED_ROOT_FILES.issubset(entries) and REQUIRED_ROOT_DIRS.issubset(entries)
 
 
-def _verify_packaged_capsule(capsule_file: Path) -> dict[str, Any]:
+def _verify_packaged_capsule(
+    capsule_file: Path, *, public_key: bytes | None = None,
+    require_signature_verifier: bool = False,
+) -> dict[str, Any]:
     """Run the richer builder verifier when available."""
 
     try:
         from kx_builder.verify import verify_capsule_file
     except Exception:
+        if public_key is not None or require_signature_verifier:
+            raise PackageError("Cryptographic capsule verifier unavailable.")
         validation = validate_capsule_archive(capsule_file)
         return {
             "ok": validation.ok,
@@ -2941,7 +2946,10 @@ def _verify_packaged_capsule(capsule_file: Path) -> dict[str, Any]:
             ],
         }
 
-    result = verify_capsule_file(capsule_file, strict=False)
+    result = verify_capsule_file(
+        capsule_file, strict=False, public_key=public_key,
+        require_signature_verifier=require_signature_verifier,
+    )
 
     if isinstance(result, Mapping):
         return dict(result)
@@ -2972,6 +2980,9 @@ def build_package(
     build_images: bool = True,
     signing_key_file: Path | str | None = None,
     signing_key_password: str | bytes | None = None,
+    public_key_file: Path | str | None = None,
+    require_real_signature: bool = False,
+    require_signature_verifier: bool = False,
 ) -> dict[str, Any]:
     """Build a .kxcap package from a source tree or prepared capsule staging dir.
 
@@ -2993,6 +3004,29 @@ def build_package(
             "param_version": param_version,
             "message": f"Source directory does not exist: {source_root}",
         }
+
+    require_crypto = require_real_signature or require_signature_verifier
+    if require_crypto and (not sign or not verify):
+        raise PackageError("Required signature verification cannot be disabled.")
+    verification_key: bytes | None = None
+    if verify and sign:
+        from kx_builder.signature import load_private_key_pem, public_key_from_private_key, require_cryptography
+
+        if public_key_file is not None:
+            verification_key = Path(public_key_file).read_bytes()
+        else:
+            resolved_key = (
+                Path(signing_key_file).expanduser() if signing_key_file not in (None, "")
+                else _first_existing_env_path(SIGNING_KEY_ENV_VARS)
+            )
+            if resolved_key is None:
+                raise PackageError("Signed build requires a signing key.")
+            password = _coerce_password_bytes(signing_key_password)
+            if password is None:
+                password = _first_env_bytes(SIGNING_KEY_PASSWORD_ENV_VARS)
+            key = public_key_from_private_key(load_private_key_pem(resolved_key, password=password))
+            crypto = require_cryptography()
+            verification_key = key.public_bytes(crypto["Encoding"].PEM, crypto["PublicFormat"].SubjectPublicKeyInfo)
 
     package_options = PackageOptions(
         overwrite=bool(force),
@@ -3059,7 +3093,10 @@ def build_package(
 
     if verify:
         _build_progress_event("verify", 98, "Verifying packaged capsule.")
-        verification = _verify_packaged_capsule(package_result.capsule_file)
+        verification = _verify_packaged_capsule(
+            package_result.capsule_file, public_key=verification_key,
+            require_signature_verifier=bool(sign or require_crypto),
+        )
         ok = bool(verification.get("ok", False))
 
         if not ok:

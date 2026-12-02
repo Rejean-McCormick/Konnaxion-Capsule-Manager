@@ -9,7 +9,7 @@ from kx_agent.backups import executor
 from kx_agent.instances import secrets
 from kx_agent.runtime import compose, migrations
 from kx_agent.security import evidence
-from kx_shared import paths
+from kx_shared import paths, konnaxion_constants as constants
 from kx_shared.errors import AgentError, SecurityGateBlockingError
 from test_runtime_postgres_credential_reconcile_v18 import _prepare_env
 
@@ -41,8 +41,14 @@ def test_authentication_failure_never_changes_postgres_role(monkeypatch, tmp_pat
 
 @pytest.fixture
 def instance(tmp_path, monkeypatch):
-    env = tmp_path / 'env'; env.mkdir()
-    state = tmp_path / 'state'; state.mkdir()
+    # Use the real canonical-path producer, not a pathlib.Path test double.
+    monkeypatch.setattr(constants, 'KX_INSTANCES_DIR', constants.canonical_path(tmp_path))
+    env = tmp_path / 'demo-001' / 'env'; env.mkdir(parents=True)
+    state = tmp_path / 'demo-001' / 'state'; state.mkdir()
+    assert isinstance(secrets.instance_env_dir('demo-001'), constants.CanonicalPath)
+    assert Path(secrets.instance_env_dir('demo-001')) == env
+    mirror = state / 'env'; mirror.mkdir()
+    (mirror / 'postgres.env').write_bytes(b'OLD MIRROR\n')
     compose_file = state / 'docker-compose.runtime.yml'; compose_file.write_bytes(b'OLD COMPOSE\n')
     gate_file = state / 'security-gate.json'; gate_file.write_bytes(b'OLD GATE\n')
     traefik = state / 'traefik-dynamic.yml'; traefik.write_bytes(b'OLD TRAEFIK\n')
@@ -52,7 +58,6 @@ def instance(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, 'instance_compose_file', lambda _: compose_file)
     monkeypatch.setattr(paths, 'instance_security_gate_file', lambda _: gate_file)
     monkeypatch.setattr(compose, 'traefik_dynamic_file', lambda _: traefik)
-    monkeypatch.setattr(secrets, 'instance_env_dir', lambda _: env)
     monkeypatch.setattr(compose, 'read_compose_file', lambda _: {'x-konnaxion': {
         'capsule_id':'old-release','network_profile':'public_vps','exposure_mode':'public'}})
     order = []
@@ -71,6 +76,8 @@ def instance(tmp_path, monkeypatch):
         assert req.params['host_aliases'] == ['alt.example.test']
         order.append('render'); compose_file.write_bytes(b'NEW COMPOSE\n')
         (env / 'runtime.env').write_text('new')
+        (mirror / 'postgres.env').write_bytes(b'NEW MIRROR\n')
+        (mirror / 'runtime.env').write_text('new')
         return actions.ActionResult.succeeded(req)
     monkeypatch.setattr(actions, 'handle_instance_create', render)
     def gate(req):
@@ -83,7 +90,7 @@ def instance(tmp_path, monkeypatch):
         assert req.params['force_recreate_after_image_load'] and not req.params['repair_fresh_schema_drift']
         return actions.ActionResult.succeeded(req, data={'database_authentication':{'django-api':True,'celeryworker':True,'celerybeat':True}})
     monkeypatch.setattr(actions, 'handle_instance_start', start)
-    return SimpleNamespace(order=order, compose_file=compose_file, gate_file=gate_file, env=env)
+    return SimpleNamespace(order=order, compose_file=compose_file, gate_file=gate_file, env=env, mirror=mirror)
 
 
 def request(**kwargs):
@@ -133,6 +140,8 @@ def test_gate_failure_restores_previous_control_files(instance, monkeypatch):
     assert instance.compose_file.read_bytes() == b'OLD COMPOSE\n'
     assert instance.gate_file.read_bytes() == b'OLD GATE\n'
     assert not (instance.env / 'runtime.env').exists()
+    assert (instance.mirror / 'postgres.env').read_bytes() == b'OLD MIRROR\n'
+    assert not (instance.mirror / 'runtime.env').exists()
     assert 'start' not in instance.order
 
 
@@ -221,3 +230,27 @@ def test_ssh_update_not_replayed_after_lost_response(monkeypatch):
     monkeypatch.setenv('KX_MANAGER_SSH_AGENT_ATTEMPTS','3')
     result = client._ssh_agent_request('POST','/instances/update',payload={'instance_id':'demo-001'})
     assert seen == [1] and not result['ok']
+
+
+@pytest.mark.parametrize('location', ['env', 'mirror'])
+def test_update_refuses_symlink_before_backup(instance, tmp_path, location):
+    target = tmp_path / 'outside.env'
+    target.write_bytes(b'unchanged\n')
+    link = getattr(instance, location) / 'runtime.env'
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip('Creating symlinks requires platform support or permissions')
+    with pytest.raises(AgentError, match='Unsafe update control-file path'):
+        actions.handle_instance_update(request())
+    assert instance.order == ['verify']
+    assert target.read_bytes() == b'unchanged\n'
+    assert link.is_symlink()
+
+
+@pytest.mark.parametrize('location', ['env', 'mirror'])
+def test_update_refuses_directory_before_backup(instance, location):
+    (getattr(instance, location) / 'runtime.env').mkdir()
+    with pytest.raises(AgentError, match='Unsafe update control-file path'):
+        actions.handle_instance_update(request())
+    assert instance.order == ['verify']

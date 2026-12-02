@@ -445,50 +445,11 @@ def verify_signature_input(
                 message="Capsule signature is missing.",
             )
 
-        envelope = read_signature_envelope(inputs.signature_path)
-        envelope.validate_shape()
-
-        payload = build_signing_payload(inputs.manifest_path, inputs.checksums_path)
-        actual_payload_sha256 = sha256_hex(payload)
-
-        if actual_payload_sha256 != envelope.payload_sha256:
-            return SignatureVerificationResult(
-                status=SignatureStatus.INVALID,
-                valid=False,
-                message="Signed payload digest does not match current capsule files.",
-                envelope=envelope,
-                details={
-                    "expected_payload_sha256": envelope.payload_sha256,
-                    "actual_payload_sha256": actual_payload_sha256,
-                },
-            )
-
-        verify_ed25519_signature(
-            public_key=public_key,
-            payload=payload,
-            signature=base64.b64decode(envelope.signature_base64),
-        )
-
-        fingerprint = public_key_fingerprint_sha256(public_key)
-        if envelope.public_key_fingerprint_sha256:
-            if envelope.public_key_fingerprint_sha256 != fingerprint:
-                return SignatureVerificationResult(
-                    status=SignatureStatus.INVALID,
-                    valid=False,
-                    message="Public key fingerprint does not match signature envelope.",
-                    envelope=envelope,
-                    details={
-                        "expected_public_key_fingerprint_sha256": envelope.public_key_fingerprint_sha256,
-                        "actual_public_key_fingerprint_sha256": fingerprint,
-                    },
-                )
-
-        return SignatureVerificationResult(
-            status=SignatureStatus.VALID,
-            valid=True,
-            message="Capsule signature is valid.",
-            envelope=envelope,
-            details={"public_key_fingerprint_sha256": fingerprint},
+        return verify_signature_bytes(
+            inputs.manifest_path.read_bytes(),
+            inputs.checksums_path.read_bytes(),
+            inputs.signature_path.read_bytes(),
+            public_key,
         )
 
     except UnsignedCapsuleError as exc:
@@ -507,6 +468,59 @@ def verify_signature_input(
             "Capsule signature verification failed.",
             {"error": str(exc)},
         ) from exc
+
+
+def verify_signature_bytes(
+    manifest: bytes, checksums: bytes, signature: bytes, public_key: Any,
+) -> SignatureVerificationResult:
+    """Verify the canonical envelope and payload, without extracting an archive."""
+    raw = json.loads(signature.decode("utf-8"))
+    if not isinstance(raw, Mapping):
+        raise CapsuleSignatureError("Signature envelope must be a JSON object.")
+    envelope = SignatureEnvelope.from_dict(raw)
+    envelope.validate_shape()
+    payload = build_signing_payload_bytes(manifest, checksums)
+    actual_payload_sha256 = sha256_hex(payload)
+
+    if actual_payload_sha256 != envelope.payload_sha256:
+        return SignatureVerificationResult(
+            status=SignatureStatus.INVALID,
+            valid=False,
+            message="Signed payload digest does not match current capsule files.",
+            envelope=envelope,
+            details={
+                "expected_payload_sha256": envelope.payload_sha256,
+                "actual_payload_sha256": actual_payload_sha256,
+            },
+        )
+
+    verify_ed25519_signature(
+        public_key=public_key,
+        payload=payload,
+        signature=base64.b64decode(envelope.signature_base64, validate=True),
+    )
+
+    fingerprint = public_key_fingerprint_sha256(public_key)
+    if envelope.public_key_fingerprint_sha256:
+        if envelope.public_key_fingerprint_sha256 != fingerprint:
+            return SignatureVerificationResult(
+                status=SignatureStatus.INVALID,
+                valid=False,
+                message="Public key fingerprint does not match signature envelope.",
+                envelope=envelope,
+                details={
+                    "expected_public_key_fingerprint_sha256": envelope.public_key_fingerprint_sha256,
+                    "actual_public_key_fingerprint_sha256": fingerprint,
+                },
+            )
+
+    return SignatureVerificationResult(
+        status=SignatureStatus.VALID,
+        valid=True,
+        message="Capsule signature is valid.",
+        envelope=envelope,
+        details={"public_key_fingerprint_sha256": fingerprint},
+    )
 
 
 def verify_capsule_root_with_public_key_file(
@@ -567,9 +581,10 @@ def build_signing_payload(
     require_file(manifest_path, "manifest")
     require_file(checksums_path, "checksums")
 
-    manifest = manifest_path.read_bytes()
-    checksums = checksums_path.read_bytes()
+    return build_signing_payload_bytes(manifest_path.read_bytes(), checksums_path.read_bytes())
 
+
+def build_signing_payload_bytes(manifest: bytes, checksums: bytes) -> bytes:
     return b"".join(
         (
             SIGNING_PAYLOAD_PREFIX,
