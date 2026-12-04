@@ -2334,3 +2334,9 @@ Manager must preserve the distinction between public runtime host and SSH target
 ```
 
 If a profile requires exposing an internal service directly, the profile is invalid.
+
+## Local HTTPS readiness transport — implementation clarification (2026-12-02)
+
+For a canonical `local_only` / `private` rendered runtime, Agent route probes connect directly to IPv4 `127.0.0.1:443`, preserving `KX_HOST` in the HTTP Host header and TLS SNI (for DNS names). The renderer's optional loopback port 80 is only a redirect; it is not required by readiness. The probe checks the rendered profile and binding inventory, rejects other published service ports, and follows only bounded same-authority HTTPS redirects. Schema-backed control routes require direct successful responses. The socket target is not selected from DNS or proxy configuration. No OS DNS/hosts changes are performed. The existing local development TLS policy is unchanged; this is not public certificate validation. Public and other profiles keep their current probe transport.
+
+A browser still needs the configured hostname to resolve to loopback and a suitable trust configuration. Internal readiness is not browser DNS or certificate qualification. Do not change the runtime host, publish HTTP, or expose internal ports to make the probe pass.

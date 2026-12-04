@@ -1425,17 +1425,16 @@ def handle_instance_start(request: ActionRequest) -> ActionResult:
 
     if ok and run_readiness_checks:
         from kx_agent.instances.secrets import read_instance_env_files
-        from kx_agent.runtime.healthchecks import wait_until_healthy
+        from kx_agent.runtime.healthchecks import wait_until_healthy, readiness_transport
 
         runtime_env = read_instance_env_files(instance_id)
         host = str(runtime_env.get("KX_HOST") or "").strip() or None
         profile = str(runtime_env.get("KX_NETWORK_PROFILE") or "").strip().lower()
-        scheme = "https" if profile in {"public_vps", "public_temporary"} else "http"
         readiness = wait_until_healthy(
             instance_id,
             compose_file=runtime.config.compose_file,
             host=host,
-            scheme=scheme,
+            **readiness_transport(profile),
             timeout_seconds=120,
             interval_seconds=5,
             verify_tls=False,
@@ -1565,19 +1564,18 @@ def handle_instance_health(request: ActionRequest) -> ActionResult:
 
     from kx_agent.instances.secrets import read_instance_env_files
     from kx_agent.runtime.docker import runtime_for_instance
-    from kx_agent.runtime.healthchecks import run_healthchecks
+    from kx_agent.runtime.healthchecks import run_healthchecks, readiness_transport
 
     runtime = runtime_for_instance(instance_id)
     health = runtime.health()
     runtime_env = read_instance_env_files(instance_id)
     host = str(runtime_env.get("KX_HOST") or "").strip() or None
     profile = str(runtime_env.get("KX_NETWORK_PROFILE") or "").strip().lower()
-    scheme = "https" if profile in {"public_vps", "public_temporary"} else "http"
     readiness = run_healthchecks(
         instance_id,
         compose_file=runtime.config.compose_file,
         host=host,
-        scheme=scheme,
+        **readiness_transport(profile),
         verify_tls=False,
     )
     readiness_data = readiness.to_dict()

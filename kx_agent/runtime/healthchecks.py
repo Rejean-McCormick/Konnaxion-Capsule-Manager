@@ -23,6 +23,9 @@ This module does not:
 from __future__ import annotations
 
 import json
+import http.client
+import re
+import socket
 import logging
 import ssl
 import subprocess
@@ -31,6 +34,7 @@ from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+from urllib.parse import urlsplit, urljoin
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -128,6 +132,7 @@ class RuntimeHealthcheckConfig:
     require_flower: bool = False
     docker_bin: str = "docker"
     verify_tls: bool = False
+    local_loopback: bool = False
 
     @classmethod
     def for_instance(
@@ -142,6 +147,7 @@ class RuntimeHealthcheckConfig:
         require_flower: bool = False,
         docker_bin: str = "docker",
         verify_tls: bool = False,
+        local_loopback: bool = False,
     ) -> "RuntimeHealthcheckConfig":
         return cls(
             instance_id=instance_id,
@@ -153,6 +159,7 @@ class RuntimeHealthcheckConfig:
             require_flower=require_flower,
             docker_bin=docker_bin,
             verify_tls=verify_tls,
+            local_loopback=local_loopback,
         )
 
 
@@ -252,6 +259,7 @@ def run_healthchecks(
     require_flower: bool = False,
     docker_bin: str = "docker",
     verify_tls: bool = False,
+    local_loopback: bool = False,
 ) -> HealthReport:
     """Run the standard runtime healthcheck suite."""
 
@@ -265,6 +273,7 @@ def run_healthchecks(
         require_flower=require_flower,
         docker_bin=docker_bin,
         verify_tls=verify_tls,
+        local_loopback=local_loopback,
     )
 
     checks: list[HealthcheckResult] = []
@@ -307,6 +316,7 @@ def wait_until_healthy(
     interval_seconds: int = 5,
     docker_bin: str = "docker",
     verify_tls: bool = False,
+    local_loopback: bool = False,
 ) -> HealthReport:
     """
     Poll runtime healthchecks until PASS or timeout.
@@ -327,6 +337,7 @@ def wait_until_healthy(
             retries=1,
             docker_bin=docker_bin,
             verify_tls=verify_tls,
+            local_loopback=local_loopback,
         )
 
         if latest_report.ok:
@@ -643,6 +654,86 @@ def check_service(
     )
 
 
+def readiness_transport(profile: str) -> dict[str, Any]:
+    """Local probes use the published HTTPS loopback endpoint; other profiles unchanged."""
+    profile = profile.strip().lower()
+    return {
+        "scheme": "https" if profile in {"local_only", "public_vps", "public_temporary"} else "http",
+        "local_loopback": profile == "local_only",
+    }
+
+
+def validate_local_https_route(compose_file: Path, host: str) -> str:
+    """Accept only canonical local/private Compose and loopback HTTPS bindings.
+
+    The logical host is an HTTP Host/TLS SNI name, never a socket destination.
+    No DNS, proxy, hosts-file edit, external redirects or external port is used.
+    """
+    from kx_agent.runtime.compose import read_compose_file
+
+    name = host.strip().lower()
+    if len(name) > 253 or not re.fullmatch(
+        r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*", name
+    ):
+        raise HealthcheckError("invalid_local_route_hostname")
+    doc = read_compose_file(compose_file)
+    metadata = doc.get("x-konnaxion", {})
+    if (metadata.get("network_profile"), metadata.get("exposure_mode")) != ("local_only", "private"):
+        raise HealthcheckError("local_route_profile_mismatch")
+    services = doc.get("services", {})
+    ports = services.get("traefik", {}).get("ports", [])
+    if (not isinstance(ports, list) or "127.0.0.1:443:443" not in ports
+            or any(p not in ("127.0.0.1:443:443", "127.0.0.1:80:80") for p in ports)
+            or any(s.get("ports") for key, s in services.items() if key != "traefik")):
+        raise HealthcheckError("local_route_binding_mismatch")
+    return name
+
+
+class _LoopbackHTTPSConnection(http.client.HTTPSConnection):
+    """Preserve the logical host for SNI and Host, pin TCP to IPv4 loopback."""
+
+    def connect(self) -> None:
+        raw = socket.create_connection(("127.0.0.1", 443), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+
+
+def _local_https_response(config: RuntimeHealthcheckConfig, route_path: str) -> tuple[int, dict[str, str], str]:
+    name = validate_local_https_route(config.compose_file, config.host)
+    if config.scheme != "https" or not route_path.startswith("/") or route_path.startswith("//"):
+        raise HealthcheckError("invalid_local_https_probe")
+    context = _ssl_context_for_config(config) or ssl.create_default_context()
+    path = route_path
+    for _ in range(4):
+        conn = _LoopbackHTTPSConnection(name, 443, timeout=config.timeout_seconds, context=context)
+        try:
+            conn.request("GET", path, headers={"Host": name, "User-Agent": "kx-agent-healthcheck/1", "Accept": "text/html,application/json,*/*"})
+            with conn.getresponse() as response:
+                headers = normalize_headers(dict(response.getheaders()))
+                status = response.status
+                body = response.read(512).decode("utf-8", errors="replace") if status >= 400 else ""
+                if not 300 <= status < 400:
+                    return status, headers, body
+                # Only bounded same-authority HTTPS redirects are permitted.
+                # Schema-backed endpoints must directly return an actual 2xx.
+                location = headers.get("location", "")
+                if (route_path in {"/api/control/universes/", "/api/control/worlds/"}
+                        or status not in {301, 302, 303, 307, 308}
+                        or not location or "\\" in location or any(ord(c) < 32 for c in location)):
+                    raise HealthcheckError("local_route_redirect_not_qualified")
+                parsed = urlsplit(urljoin(f"https://{name}{path}", location))
+                if (parsed.scheme != "https" or parsed.netloc.lower() not in {name, name + ":443"}
+                        or parsed.path.startswith("//")):
+                    raise HealthcheckError("local_route_redirect_not_qualified")
+                path = (parsed.path or "/") + ("?" + parsed.query if parsed.query else "")
+        finally:
+            conn.close()
+    raise HealthcheckError("local_route_redirect_limit")
+
+
 def check_http_routes(
     config: RuntimeHealthcheckConfig,
 ) -> tuple[HealthcheckResult, ...]:
@@ -682,6 +773,13 @@ def check_http_route(
 
     for attempt in range(config.retries + 1):
         try:
+            if config.local_loopback:
+                status_code, response_headers, body_sample = _local_https_response(config, route_path)
+                return classify_http_route_response(
+                    started, route_path=route_path, expected_service=expected_service,
+                    url=url, status_code=status_code, headers=response_headers,
+                    body_sample=body_sample, allow_application_client_error=allow_application_client_error,
+                )
             request = Request(
                 url,
                 headers={
@@ -737,6 +835,10 @@ def check_http_route(
 
         except TimeoutError:
             last_error = "request timed out"
+
+        except (HealthcheckError, OSError, http.client.HTTPException, ValueError) as exc:
+            # Bounded diagnostic: no raw exception values or response payloads.
+            last_error = type(exc).__name__
 
         if attempt < config.retries:
             time.sleep(1)

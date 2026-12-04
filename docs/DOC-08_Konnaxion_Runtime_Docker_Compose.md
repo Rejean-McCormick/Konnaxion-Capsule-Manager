@@ -1737,3 +1737,7 @@ Manager preserves the distinction between public runtime host and SSH Droplet ho
 ```
 
 This replaces the legacy hybrid VPS model for future Konnaxion Capsule and Konnaxion Box deployments.
+
+## Local readiness transport clarification — 2026-12-02
+
+For `local_only` / `private`, HTTPS readiness uses the canonical published `127.0.0.1:443` binding while retaining the configured host as HTTP Host and TLS SNI. This no longer requires OS resolution of the logical hostname for internal probes. Verify the Compose profile and port contract before activation; reject non-loopback or extra service publications. Readiness checks still evaluate the actual route responses, including schema-backed control routes. Port 80 is optional and not needed for these probes. The local policy does not qualify browser DNS or certificate trust. See DOC-06.

@@ -1704,3 +1704,7 @@ rollback
 The safe path must be the easy path.
 
 The unsafe path must be blocked by default.
+
+## Local recovery qualification — HTTPS loopback transport (2026-12-02)
+
+If the local hostname is unresolved (Windows `gaierror` 11001), do not change runtime credentials or expose ports. The corrected Agent probes the canonical HTTPS loopback binding using the configured HTTP Host and TLS SNI. Internal readiness is distinct from browser hostname resolution. Inspect the browser's local DNS/trust configuration separately and never silently edit the hosts file. For the interrupted demo-001 update, use the v3 qualification pack with the matching source overlay; preserve the original backup and persistent activation-attempt marker policy. Do not replay `instance.update` or an ambiguous activation. The activation is not qualified until the actual new image identities, schema, authenticated SQL and route/stability checks pass.
