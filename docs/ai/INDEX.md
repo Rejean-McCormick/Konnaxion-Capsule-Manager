@@ -43,3 +43,9 @@ Ne pas exécuter de commande de déploiement, de remplacement VPS ou de reprise 
 - `AGENTS.md` : s'il existe déjà chez le propriétaire, ses consignes priment sur ces propositions; sinon l'overlay peut en ajouter un sans remplacement.
 - `PROFIL_INGENIERIE.md` : optionnel, uniquement après exécution réelle de RepoSurveyor sur un dépôt local et accord explicite pour sa copie.
 - Le Framework Kristal v11 est un standard documentaire **facultatif** : lire le profil réellement verrouillé, sans imposer de migration.
+
+<!-- operations-documentary-03-20261211:begin -->
+## Organisation-operations — candidate review route (2026-12-11)
+
+Read [DOC-09_Konnaxion_Backup_Restore_Rollback.md](../DOC-09_Konnaxion_Backup_Restore_Rollback.md). The Backup Set and Restore Plan remain authoritative; do not equate a Kristal reference with a verified restore or expand Agent privileges. This is a documentary design, not an adopted contract or new qualified capability.
+<!-- operations-documentary-03-20261211:end -->

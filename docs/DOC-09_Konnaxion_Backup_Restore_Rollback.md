@@ -1473,3 +1473,13 @@ Konnaxion rollback first reverts capsule code, then data only when necessary.
 Konnaxion Manager must make backup/restore plug-and-play.
 Konnaxion Agent must enforce safety rules and block dangerous restores.
 ```
+
+<!-- operations-documentary-03-20261211:begin -->
+## 39. Organisation-operations — candidate private Kristal linkage (2026-12-11)
+
+This proposal preserves DOC-09, Backup Set, Restore Plan, canonical paths and Agent-controlled execution. It does not extend DOC-09 to external database providers or alter the existing secret policy, restore preflight, Security Gate or controlled rollback. An owner may eventually link a private semantic Kristal to a complete, independently verified Backup Set. The backup is not the semantic projection, and the projection is not a recovery payload. The source instance and exact backup identity must be pinned; no mutable latest pointer as identity. Candidate reference metadata must bind the responsible owner, scope, consistency point, version, manifest digest, protected locator and availability; exact wire fields remain OPEN. Do not place credentials, raw dumps, secret archives or sensitive digests in public manifests or AI contexts.
+
+Keep the durable backup location under the existing global Backup Set repository (§4); no implicit duplication in instance directories or Kristal collections. The storage/retention agreement must ensure the referenced recovery payload remains available for its declared retention period, or mark it unavailable. Whether a protected, complete copy may be carried inside a Kristal archive requires explicit owner contract, confidentiality and recoverability proof. No new backup path, encryption algorithm, CLI, schedule, provider or implementation is adopted by this paragraph. The local protected MVP policy does not authorize publication of backups.
+
+A future recovery drill must verify all required Backup Set members (database, media and approved metadata), manifest/checksums, safe paths, compatible trusted capsule, credentials re-provisioned according to existing policy, and restore into a new isolated instance under Agent authorization. Scope, version, Worlds provenance and host private-row restrictions must be reconciled with their owners; no cross-release transfer through Kristal. A successful archive check, healthcheck or semantic validation does not replace a restore rehearsal. Activation remains separate. No automatic restore on update failure. Any changes to DOC-00/DOC-05/DOC-06/DOC-12/DOC-14 or other operational contracts are deferred until a concrete owner-approved design requires them.
+<!-- operations-documentary-03-20261211:end -->
