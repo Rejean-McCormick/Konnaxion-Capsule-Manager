@@ -1,0 +1,44 @@
+{
+  "format": "arketype.assembly-recipe/1.0-non-normatif",
+  "id": "organisation-operations",
+  "title": "Organisation and Operations",
+  "primary_archetype": "composition-hybride",
+  "components": [
+    {
+      "archetype": "modele-multiplexe",
+      "relation": "couche_candidate",
+      "status": "unresolved",
+      "design_note": "Preserve contextual actors and roles."
+    },
+    {
+      "archetype": "dossier-suivi",
+      "relation": "couche_candidate",
+      "status": "unresolved",
+      "design_note": "Describe owner-specific cases or governance dossiers."
+    },
+    {
+      "archetype": "procedure-protocole",
+      "relation": "couche_candidate",
+      "status": "unresolved",
+      "design_note": "Preserve versioned procedures; no execution grant."
+    },
+    {
+      "archetype": "registre-evenementiel",
+      "relation": "couche_candidate",
+      "status": "unresolved",
+      "design_note": "Preserve ordered evidence and decisions."
+    },
+    {
+      "archetype": "etat-systemes",
+      "relation": "couche_candidate",
+      "status": "unresolved",
+      "design_note": "Represent observed state without asserting recovery."
+    }
+  ],
+  "composition_status": "design_only",
+  "logical_contract": "to_define",
+  "source_references": "to_pin_on_real_instance",
+  "authoritative_ownership": "to_decide",
+  "publication_authorization": false,
+  "guidance": "Independent owner scope, semantic projection distinct from recovery. Do not infer a native contract or cross-owner access."
+}

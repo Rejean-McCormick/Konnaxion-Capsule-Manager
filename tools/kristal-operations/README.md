@@ -1,0 +1,28 @@
+# Lot 13 R2 — Konnaxion local / Kristal Operations
+
+Le lot 12 Orgo est adopté. Ce lot est le prochain pilote local : respecter Capsule Manager comme propriétaire des Backup Sets et Restore Plans (DOC-09 §39–40), sans remplacer son moteur ni étendre la protection Orgo/Prisma à Konnaxion.
+
+**Pilote synthétique exclusivement.** Les appels de sauvegarde, vérification, Restore Plan (préflight) et extraction des médias proviennent du code propriétaire réel épinglé. Les services PostgreSQL sont des fixtures isolées, non des capsules Django/Redis. Aucun déploiement, activation, connexion distante, instance existante, base réelle, rôle réel, fichier existant ou migration propriétaire n'est modifié. Pas de restauration opérationnelle automatique.
+
+## Parcours local unique
+- Empreintes de 13 fichiers critiques du Capsule Manager (SmartDump 17 décembre, 08:54) avant/après; seules ces références sont vérifiées. Les autres changements des dépôts ne bloquent pas arbitrairement le pilote. Les modules sont copiés dans une zone isolée et vérifiés.
+- Cinq tests du harnais avec données synthétiques, dont conservation authentifiée, vrai exécuteur de Backup Set avec transport PG simulé, vrai vérificateur, préflight Restore Plan, extraction média et refus des corruptions.
+- Deux projets Compose distincts créés avec des noms aléatoires, image locale postgres:16, aucun port, aucun réseau, aucun montage hôte, volumes nommés de fixture. Ils sont supprimés individuellement à la fin de leur phase. Si l'identité/isolation est inattendue on ne force pas la suppression.
+- Capture du dump, archive des médias, métadonnées expurgées de l'env, journaux synthétiques et manifeste natif. Conservation de ces cinq membres exacts, contrôle des checksums, source synthétique stable avant/après capture.
+- Contrat candidat konnaxion.recovery-point/0.1-draft; matérialisation native-blob Kristal v9; Kit, Manager, Diag V9-Materializer et décodeur indépendant. Les 398 fichiers de l'outillage Kristal retenu (qualification précédente) sont embarqués et épinglés. 
+- Enveloppe AES-256-GCM avec clé de données par archive, publication et custody/witness SQLite locaux repris à l'identique du lot 10H; récupération authentifiée depuis une invocation fraîche. Pas de garantie physique ni anti-rollback si tout le dossier est restauré simultanément; aucune gestion de clés de production. Les données sont plafonnées pour ce test (archive 32 Mio); le jeu de données est beaucoup plus petit.
+- Cible neuve sous racine canonique séparée. Le vérificateur propriétaire et le préflight du Restore Plan opèrent sur les octets reconstruits. pg_restore natif --no-owner --no-acl; deux tables, contraintes et séquence comparées; deux médias vérifiés en utilisant l'extracteur propriétaire après contrôle strict du TAR. Aucun env, log, secret, configuration d'application ou autorisation historique n'est appliqué à la cible.
+- Le Backup Set synthétique reste dans le dossier privé, ainsi que l'archive chiffrée, les clés de test et les médias restaurés. Les fichiers temporaires de construction/reconstruction sont supprimés en cas de réussite. Les journaux sont uniquement synthétiques. Le chemin privé Windows LocalAppData ne constitue pas une certification de permissions ni un coffre.
+- Après réussite et approbation O, installation additive du pilote dans le nouveau dossier tools/kristal-operations du Capsule Manager. Pas d'écrasement. Relance possible depuis ce dossier avec --no-adopt. Le retrait de ce dossier n'affecte pas les fichiers existants. Les données privées ne sont pas supprimées implicitement.
+
+## Exécution
+
+Docker Desktop doit être actif, mode Linux, postgres:16 déjà présent localement. Node local et Python du Capsule Manager (>=3.11, python-dotenv et zstandard existants). Aucun téléchargement d'image ni installation automatique de dépendance. R2 sélectionne un interpréteur distinct pour KristalDiag si nécessaire : Python propriétaire s’il dispose de jsonschema, sinon Python global py -3 sous Windows, ou un Python explicitement choisi par --diag-python. Le CLI Diag réel et doctor (jsonschema + intégrité des contrats) sont vérifiés avant la fixture. L'environnement texte est UTF-8 explicite. Les cinq tests et les quinze niveaux Diag restent obligatoires. Le script refuse Docker distant. Utiliser --owner-root pour le chemin du repo (défaut C:\mycode\Konnaxion\Konnaxion_Capsule_Manager) et --data-root pour le dossier de données privé. Ne jamais fournir une vraie racine d'instance. Le script crée une sous-racine unique et force KX_ROOT uniquement dans le processus enfant.
+
+Exécuter python -B integrate.py --data-root <dossier-de-pilote>. --no-adopt réalise uniquement la qualification. Rapport ZIP dans Téléchargements. Si un projet reste après un arrêt forcé, examiner le nom de fixture konnaxion-k13-...-src/dst; aucun nettoyage global. Le ZIP contient les identifiants et verdicts Diag, et les noms de tests fautifs en cas d’échec; la console affiche les exceptions des cinq vecteurs synthétiques seulement.
+
+## Limites et clôture
+
+Sous Linux, cinq tests sont réussis avec les véritables routines propriétaires et les outils Kristal. Aucun Docker disponible : le parcours PostgreSQL natif n'a pas été exécuté. Il faut le succès Windows avant adoption. Les garanties d'un arrêt gracieux de capsule réelle, la restauration Django/Redis/capsule complète, les effets externes, les secrets réels, le matériel de sécurité, la bascule et l'intégration Koali restent hors de ce lot.
+
+Verdicts : KONNAXION_LOCAL_PILOT_PASS_PRODUCTION_BLOCKED (qualification); KONNAXION_LOCAL_PILOT_ADOPTED_PRODUCTION_BLOCKED (adoption additive); BLOCKED_OR_INCOMPLETE (refus).

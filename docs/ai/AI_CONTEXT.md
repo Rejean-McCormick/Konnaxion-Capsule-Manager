@@ -46,3 +46,11 @@ Constructeur et gestionnaire de capsules Konnaxion, préparation des installatio
 ## État de cette fiche
 
 `DOCUMENTATION_REDACTIONNELLE_A_REVOIR` : elle facilite le démarrage d'un agent, mais **ne prouve aucun état d'intégration, publication, conformité ni maturité**.
+
+
+<!-- kristal-operations-local-closure-20261217:begin -->
+## Kristal Operations — clôture locale du 17 décembre 2026
+
+- [DOC-09 : complément de preuve locale du pilote R2](../DOC-09_KRISTAL_LOCAL_CLOSURE_20261217.md).
+- Lot 14 R3 : qualification locale réussie et adoptée; production bloquée. Lire la preuve datée et ses limites avant toute opération. Pas de transfert automatique du PASS à une autre révision.
+<!-- kristal-operations-local-closure-20261217:end -->

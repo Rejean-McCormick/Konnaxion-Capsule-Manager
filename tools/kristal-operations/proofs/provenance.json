@@ -1,0 +1,17 @@
+{
+  "previous_lot": {
+    "name": "Kristal_Operations_Lot12_Result_a3dbec93c1b6.zip",
+    "sha256": "696437fcf81580258afa9219ec150fc87b1480af8eab17fb0931b68cc1043328",
+    "adoption_status": "ORGO_LOCAL_PILOT_ADOPTED_PRODUCTION_BLOCKED",
+    "native_status": "ORGO_CURRENT_LOCAL_PILOT_PASS_PRODUCTION_BLOCKED",
+    "checks": 57
+  },
+  "source_snapshot": {
+    "file": "SmartDump_20261217_085432.zip",
+    "sha256": "2076e1505e98019cc3f67929d0d8ee39adc4ead44fd7702ea299b14e1a9f5f71",
+    "owner_root": "C:\\mycode\\Konnaxion\\Konnaxion_Capsule_Manager",
+    "critical_owner_files": 13
+  },
+  "retained_kristal_files": 398,
+  "linux_prequalification": "5/5, native PostgreSQL not executed"
+}

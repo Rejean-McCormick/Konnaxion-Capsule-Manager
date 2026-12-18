@@ -1,0 +1,13 @@
+{
+  "revision": "R2",
+  "observed_windows_failure": "both Kristal roundtrips reached the independent diag_v9 CLI and failed with a nonzero exit code; root stderr unavailable",
+  "candidate_cause": "Capsule Manager does not declare jsonschema, which KristalDiag CLI imports, and unlike the previously qualified Orgo environment R1 omitted explicit UTF-8",
+  "correction": "explicit independent Diag interpreter selection, real CLI doctor preflight, UTF-8 env, bounded diagnostic evidence",
+  "actual_linux_tests": {
+    "interpreter_without_jsonschema_refused": true,
+    "separate_interpreter_doctor_passed": true,
+    "missing_module_diagnostic_test": true,
+    "original_five_tests_pass_with_separate_interpreter": true
+  },
+  "native_postgres_executed": false
+}

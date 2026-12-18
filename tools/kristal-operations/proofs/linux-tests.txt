@@ -1,0 +1,10 @@
+test_bad_tar (__main__.Tests.test_bad_tar) ... ok
+test_duplicate_tar (__main__.Tests.test_duplicate_tar) ... ok
+test_manifest_exact_members (__main__.Tests.test_manifest_exact_members) ... ok
+test_native_codec_vector (__main__.Tests.test_native_codec_vector) ... ok
+test_owner_backup_restore_vector (__main__.Tests.test_owner_backup_restore_vector) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 6.327s
+
+OK

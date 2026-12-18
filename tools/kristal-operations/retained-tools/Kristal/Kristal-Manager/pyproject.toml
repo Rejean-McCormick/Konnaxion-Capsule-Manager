@@ -1,0 +1,27 @@
+[project]
+name = "kristal-manager"
+version = "0.2.0a1"
+description = "Local Kristal inventory and safeguarded v10 operator tooling"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+public = ["cryptography>=42"]
+diag = ["jsonschema>=4.21"]
+test = ["pytest>=8", "cryptography>=42", "jsonschema>=4.21"]
+
+[project.scripts]
+kristal-manager = "kristal_manager.cli:main"
+kristal-manager-next = "kristal_manager.unified.cli:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["kristal_manager*"]
+exclude = ["data*", "rapports*", "catalogue*", "tests*", "tools*"]
