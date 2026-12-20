@@ -171,6 +171,307 @@ def _measure_images(runtime: Any) -> list[str]:
     return sorted(image_ids)
 
 
+
+
+def _offline_root(policy):
+    root = Path(str(policy.get("deployment_root") or ""))
+
+    if not root.is_absolute() or not root.is_dir() or root.is_symlink():
+        _deny("Invalid offline deployment root")
+
+    return root.resolve(strict=True)
+
+
+def _offline_inventory(root, policy, release_set, capsule_id):
+    import yaml
+    from kx_shared.paths import capsule_extract_dir
+
+    if (
+        not isinstance(capsule_id, str)
+        or capsule_id != policy.get("capsule_id")
+    ):
+        _deny("Offline capsule differs from Agent policy")
+
+    imported = Path(capsule_extract_dir(capsule_id))
+
+    if not imported.is_dir() or imported.is_symlink():
+        _deny("Imported offline capsule missing or linked")
+
+    relative = policy.get("capsule_images")
+
+    staged_metadata = _trusted_path(root, relative)
+    staged_manifest = _trusted_path(
+        root, policy.get("capsule_manifest")
+    )
+
+    metadata = _in_root(imported, "images.yaml")
+    manifest = _in_root(imported, "manifest.yaml")
+
+    metadata_digest = _hash_file(metadata)
+
+    if (
+        _hash_file(staged_metadata) != metadata_digest
+        or _hash_file(staged_manifest) != _hash_file(manifest)
+    ):
+        _deny("Imported capsule differs from qualified artifacts")
+
+    components = release_set.get("component_files")
+
+    rows = (
+        components.get("runtime_pack")
+        if isinstance(components, dict) else None
+    )
+
+    if not isinstance(rows, list) or not any(
+        isinstance(row, dict)
+        and row.get("path") == relative
+        and row.get("digest") == metadata_digest
+        for row in rows
+    ):
+        _deny("Offline images metadata not bound to signed runtime pack")
+
+    try:
+        if metadata.stat().st_size > 4 * 1024 * 1024:
+            _deny("Oversized offline image metadata")
+
+        doc = yaml.safe_load(
+            metadata.read_text(encoding="utf-8")
+        )
+
+    except (OSError, ValueError, yaml.YAMLError):
+        _deny("Invalid offline image metadata")
+
+    if (
+        not isinstance(doc, dict)
+        or doc.get("schema_version") != "kx-images/v1"
+    ):
+        _deny("Invalid offline image metadata schema")
+
+    entries = doc.get("images")
+
+    if not isinstance(entries, list) or not entries:
+        _deny("Missing offline image inventory")
+
+    return metadata, entries
+
+
+def _offline_image_ref(policy, row):
+    kind = policy.get("image_identity_kind")
+    image_id = row.get("image_id")
+    config_id = row.get("image_config_digest")
+
+    if (
+        not isinstance(image_id, str)
+        or not _HEX.fullmatch(image_id)
+        or not isinstance(config_id, str)
+        or not _HEX.fullmatch(config_id)
+    ):
+        _deny("Offline image identity metadata missing or invalid")
+
+    if kind == "docker-id":
+        return image_id
+
+    if kind == "config-digest":
+        return config_id
+
+    _deny("Agent must select explicit offline image identity kind")
+
+
+def _existing_image_policy(instance_id):
+    path = _trusted_policy_file(instance_id)
+
+    if not path.exists() and not path.is_symlink():
+        return None
+
+    return _policy(instance_id)
+
+
+def offline_render_image_map(instance_id, capsule_id):
+    """Render candidate references; never authorize activation."""
+
+    policy = _existing_image_policy(instance_id)
+
+    if policy is None:
+        return None
+
+    mode = policy.get(
+        "image_reference_mode", "registry-digest-v1"
+    )
+
+    if mode == "registry-digest-v1":
+        return None
+
+    if mode != "capsule-image-id-v1":
+        _deny("Unsupported Agent-owned image reference mode")
+
+    root = _offline_root(policy)
+
+    release_set = _read_json(
+        _trusted_path(root, policy.get("release_set"))
+    )
+
+    _, entries = _offline_inventory(
+        root, policy, release_set, capsule_id
+    )
+
+    result = {}
+
+    for row in entries:
+        service = row.get("service") if isinstance(row, dict) else None
+
+        if (
+            not isinstance(service, str)
+            or not service
+            or service in result
+        ):
+            _deny("Duplicate or invalid offline service")
+
+        result[service] = _offline_image_ref(policy, row)
+
+    return result
+
+
+def verify_offline_loaded_capsule(instance_id, image_load):
+    policy = _existing_image_policy(instance_id)
+
+    if (
+        policy is None
+        or policy.get("image_reference_mode") != "capsule-image-id-v1"
+    ):
+        return
+
+    if (
+        image_load.get("capsule_id") != policy.get("capsule_id")
+        or image_load.get("skipped")
+        or type(image_load.get("loaded_count")) is not int
+        or image_load["loaded_count"] <= 0
+    ):
+        _deny("Loaded capsule differs from Agent-selected offline release")
+
+
+def _measure_offline_images(root, policy, release_set, runtime):
+    from kx_shared.offline_images import docker_archive_image_id
+    from kx_agent.runtime.compose import read_compose_file
+
+    compose = read_compose_file(
+        Path(runtime.config.compose_file)
+    )
+
+    extension = (
+        compose.get("x-konnaxion")
+        if isinstance(compose, dict) else None
+    )
+
+    capsule_id = (
+        extension.get("capsule_id")
+        if isinstance(extension, dict) else None
+    )
+
+    metadata, entries = _offline_inventory(
+        root, policy, release_set, capsule_id
+    )
+
+    expected = {}
+
+    for row in entries:
+        if not isinstance(row, dict):
+            _deny("Invalid image inventory entry")
+
+        service = row.get("service")
+        tag = row.get("image")
+        image_id = row.get("image_id")
+        rel = row.get("archive_path")
+
+        if (
+            not isinstance(service, str)
+            or not service
+            or service in expected
+            or not isinstance(tag, str)
+            or not tag
+            or not isinstance(image_id, str)
+            or not _HEX.fullmatch(image_id)
+            or not isinstance(rel, str)
+            or not rel.startswith("images/")
+            or rel != "images/" + str(row.get("archive", ""))
+        ):
+            _deny("Incomplete or unsafe offline image entry")
+
+        archive = _in_root(metadata.parent, rel)
+
+        if (
+            type(row.get("size_bytes")) is not int
+            or archive.stat().st_size != row["size_bytes"]
+            or _hash_file(archive) !=
+               "sha256:" + str(row.get("sha256", ""))
+        ):
+            _deny("Offline image archive checksum mismatch")
+
+        try:
+            actual = docker_archive_image_id(archive, tag, image_id)
+            config_id = docker_archive_image_id(archive, tag)
+            if config_id != row.get("image_config_digest"):
+                _deny("Offline image config digest mismatch")
+        except Exception:
+            _deny("Cannot measure offline archive identity")
+
+        if actual != image_id:
+            _deny("Archive identity differs from signed metadata")
+
+        expected[service] = _offline_image_ref(policy, row)
+
+    rendered = runtime._compose_args(
+        ["config", "--format", "json"]
+    )
+
+    if not rendered.ok:
+        _deny("Cannot render effective Docker Compose")
+
+    try:
+        services = json.loads(rendered.stdout)["services"]
+    except (ValueError, TypeError, KeyError):
+        _deny("Invalid Docker Compose inventory")
+
+    if not isinstance(services, dict) or set(services) != set(expected):
+        _deny("Compose services differ from signed inventory")
+
+    for service, image_id in expected.items():
+        entry = services[service]
+
+        if (
+            not isinstance(entry, dict)
+            or "build" in entry
+            or entry.get("image") != image_id
+            or entry.get("pull_policy") != "never"
+        ):
+            _deny("Offline Compose requires image ID and pull_policy=never")
+
+        try:
+            info = runtime.image_inspect(image_id)
+        except Exception:
+            _deny("Required offline image not loaded")
+
+        if info.image_id != image_id:
+            _deny("Loaded image differs from signed archive")
+
+    return sorted(set(expected.values()))
+
+
+def _measure_release_images(root, policy, release_set, runtime):
+    mode = policy.get(
+        "image_reference_mode", "registry-digest-v1"
+    )
+
+    if mode == "registry-digest-v1":
+        return _measure_images(runtime)
+
+    if mode == "capsule-image-id-v1":
+        return _measure_offline_images(
+            root, policy, release_set, runtime
+        )
+
+    _deny("Unsupported Agent-owned image reference mode")
+
+
 def _measure_identity(root: Path, policy: dict[str, Any], release_set: dict[str, Any], runtime: Any) -> dict[str, Any]:
     signed_identity = release_set.get("identity")
     if not isinstance(signed_identity, dict) or set(signed_identity) != {
@@ -195,7 +496,7 @@ def _measure_identity(root: Path, policy: dict[str, Any], release_set: dict[str,
         "source_tree_digest": "git-sha1:" + source_tree,
         "capsule_digest": capsule_digest,
         "capsule_digests": [capsule_digest],
-        "image_digests": _measure_images(runtime),
+        "image_digests": _measure_release_images(root, policy, release_set, runtime),
         **{name + "_digest": components[name] for name in _COMPONENTS},
     }
 
@@ -262,6 +563,9 @@ def admission_required(instance_id: str) -> bool:
     mode = os.environ.get("KX_RELEASE_ACTIVATION_MODE", "").strip().lower()
     if mode not in {"", "enforce"}:
         _deny("unsupported Agent-owned admission mode; expected enforce or unset")
+    policy = _existing_image_policy(instance_id)
+    if policy is not None and policy.get("image_reference_mode") == "capsule-image-id-v1":
+        return True
     if mode == "enforce" or config.is_public_mode:
         return True
     env = read_instance_env_files(instance_id)

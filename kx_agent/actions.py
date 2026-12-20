@@ -1310,7 +1310,10 @@ def handle_instance_start(request: ActionRequest) -> ActionResult:
 
     # VPS admission belongs to the Agent, not the Manager. Execute only after
     # capsule image loading and strictly before down/migrations/Compose up.
-    from kx_agent.security.release_admission import enforce_for_start
+    from kx_agent.security.release_admission import (
+        enforce_for_start, verify_offline_loaded_capsule,
+    )
+    verify_offline_loaded_capsule(instance_id, image_load)
     admission = enforce_for_start(instance_id, runtime)
 
     recreate_after_image_load = _bool_param(

@@ -788,6 +788,28 @@ def _validate_images_yaml(root: Path, metadata_file: Path) -> list[PackageIssue]
                     )
                 )
 
+
+        if "image_id" in item:
+            from kx_shared.offline_images import docker_archive_image_id
+            try:
+                actual_id = docker_archive_image_id(
+                    file_path, str(item.get("image") or ""), item["image_id"]
+                )
+                if "image_config_digest" in item:
+                    measured_config = docker_archive_image_id(
+                        file_path, str(item.get("image") or "")
+                    )
+                    if measured_config != item["image_config_digest"]:
+                        raise ValueError("image config digest mismatch")
+                if actual_id != item["image_id"]:
+                    raise ValueError("image ID mismatch")
+            except Exception as exc:
+                issues.append(PackageIssue(
+                    PackageIssueSeverity.BLOCKING,
+                    archive_path,
+                    f"invalid offline image identity: {exc}",
+                ))
+
     for required_archive in sorted(REQUIRED_IMAGE_ARCHIVES):
         if required_archive not in by_archive:
             issues.append(
@@ -2475,10 +2497,22 @@ def _export_runtime_image_archives(
         pct = 68 + int((index / total_specs) * 14)
         _build_progress_event("export-images", pct, f"Exporting runtime image: {service}.")
         _docker_save_image(image=image, archive=archive)
+        from kx_shared.offline_images import docker_archive_image_id
+        config_id = docker_archive_image_id(archive, image)
+        inspected = _run_docker_command(
+            ("docker", "image", "inspect", image, "--format", "{{.Id}}"),
+            action=f"verify exported image identity {image}",
+            timeout_seconds=30,
+        ).stdout.strip()
+        image_id = docker_archive_image_id(archive, image, inspected)
+        if inspected != image_id:
+            raise PackageError(f"Docker image changed during export: {image}")
         exported.append(
             {
                 "service": service,
                 "image": image,
+                "image_id": image_id,
+                "image_config_digest": config_id,
                 "archive": archive.name,
                 "archive_path": f"images/{archive.name}",
                 "sha256": sha256_file(archive),

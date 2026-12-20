@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets as pysecrets
 import string
 import tempfile
@@ -385,6 +386,37 @@ def resolve_runtime_image_map(options: "ComposeRenderOptions") -> dict[str, str]
     4. environment overrides
     5. explicit options.image_map
     """
+
+    from kx_agent.security.release_admission import offline_render_image_map
+
+    offline = offline_render_image_map(
+        options.instance_id, options.capsule_id
+    )
+
+    if offline is not None:
+        required = set(DEFAULT_IMAGES) - {DockerService.FLOWER.value}
+
+        if options.include_flower:
+            required.add(DockerService.FLOWER.value)
+
+        if set(offline) != required:
+            raise ComposeRenderError(
+                "Offline image inventory differs from runtime services"
+            )
+
+        for overrides in (
+            image_map_from_environment(),
+            normalize_image_map(options.image_map),
+        ):
+            if any(
+                offline.get(name) != value
+                for name, value in overrides.items()
+            ):
+                raise ComposeRenderError(
+                    "Offline image overrides are forbidden"
+                )
+
+        return offline
 
     resolved: dict[str, str] = dict(DEFAULT_IMAGES)
     resolved.update(image_map_from_capsule_compose(options.capsule_id))
@@ -1477,6 +1509,14 @@ def render_compose_spec(options: ComposeRenderOptions) -> dict[str, Any]:
         }
     )
     services[DockerService.MEDIA_NGINX.value] = media
+
+    for spec in services.values():
+        image = spec.get("image")
+
+        if isinstance(image, str) and re.fullmatch(
+            r"sha256:[0-9a-f]{64}", image
+        ):
+            spec["pull_policy"] = "never"
 
     compose: dict[str, Any] = {
         "name": f"konnaxion-{options.instance_id}",
