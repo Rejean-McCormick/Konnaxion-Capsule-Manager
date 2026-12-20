@@ -1889,6 +1889,50 @@ def _copy_source_tree_for_docker_context(source: Path, destination: Path) -> Non
         return ignored
 
     shutil.copytree(source, destination, ignore=ignore)
+    _stage_pinned_facet_assets(source, destination)
+
+
+
+def _stage_pinned_facet_assets(source: Path, destination: Path) -> None:
+    manifest = source / "src/design/facet/manifest.json"
+    if not manifest.is_file():
+        return
+
+    receipt = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    paths = (
+        "src/design/facet/dist/tokens.json",
+        "src/design/facet/dist/tokens.css",
+    )
+
+    for relative in paths:
+        src = source / relative
+
+        if (
+            not src.is_file()
+            or src.is_symlink()
+            or not src.resolve().is_relative_to(source.resolve())
+        ):
+            raise PackageError(f"Missing or unsafe Facet asset: {relative}")
+
+        expected = receipt["files"][relative]["sha256"]
+
+        if sha256_file(src).lower() != str(expected).lower():
+            raise PackageError(f"Facet asset drift: {relative}")
+
+    for relative in paths:
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, target)
+
+    with (destination / ".dockerignore").open("a", encoding="utf-8") as handle:
+        handle.write(
+            "\n# Manifest-pinned Facet assets only\n"
+            "!src/design/facet/dist/\n"
+            "src/design/facet/dist/*\n"
+            "!src/design/facet/dist/tokens.json\n"
+            "!src/design/facet/dist/tokens.css\n"
+        )
+
 
 
 
