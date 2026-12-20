@@ -110,6 +110,7 @@ class BaseDeployRequest:
     capsule_output_dir: str | Path | None = None
     capsule_id: str | None = None
     capsule_version: str | None = None
+    public_key_file: str | Path | None = None
 
     manager_client: Any | None = field(default=None, repr=False, compare=False)
     agent_client: Any | None = field(default=None, repr=False, compare=False)
@@ -520,7 +521,10 @@ def _prepare_capsule(request: BaseDeployRequest, result: DeployResult) -> Path:
         request.capsule_id = _capsule_id_from_path_value(capsule_file)
 
     if request.verify:
-        _verify_capsule(capsule_file, result)
+        if request.public_key_file is None:
+            _verify_capsule(capsule_file, result)
+        else:
+            _verify_capsule(capsule_file, result, public_key_file=request.public_key_file)
     else:
         _add_step(result, "verify_capsule", True, "Capsule verification skipped.")
 
@@ -562,7 +566,12 @@ def _build_capsule(request: BaseDeployRequest, result: DeployResult) -> None:
     _add_step(result, "build_capsule", True, "Capsule built.", _object_to_data(value))
 
 
-def _verify_capsule(capsule_file: Path, result: DeployResult) -> None:
+def _verify_capsule(
+    capsule_file: Path,
+    result: DeployResult,
+    *,
+    public_key_file: str | Path | None = None,
+) -> None:
     # Deploy verification must always verify the local artifact.  The remote
     # copy is verified later by the Agent/Security Gate; feeding a Linux path
     # to the local Builder would make the result depend on deployment state.
@@ -592,7 +601,12 @@ def _verify_capsule(capsule_file: Path, result: DeployResult) -> None:
     # and by the Verify Capsule UI.  Previously Deploy called verify_capsule()
     # with only the capsule path, so the Deploy path and the explicit Verify UI
     # could produce different results for the exact same .kxcap file.
-    public_key_file = _deploy_capsule_public_key_file(builder)
+    if public_key_file is None:
+        public_key_file = _deploy_capsule_public_key_file(builder)
+    else:
+        public_key_file = Path(public_key_file).expanduser()
+        if not public_key_file.is_file():
+            raise DeployExecutionError(f"Explicit public key not found: {public_key_file}")
     verify_request_class = getattr(builder, "VerifyCapsuleRequest", None)
 
     try:
