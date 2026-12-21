@@ -27,3 +27,7 @@ Ne pas prétendre que les versions dans un snapshot sont celles de la branche ac
 ## Forme des interventions
 
 Fournir des blocs PS7 adaptés aux chemins réels. Prévisualiser et vérifier les prérequis ; utiliser les commandes propriétaires, les fonctions/CLI vérifiées et les tests pertinents. Séparer lecture seule, écriture locale, commit, push et effet distant. Pas de push, migration ou GO LIVE sans autorisation explicite. Ne pas afficher les secrets. Consigner le commit, les fichiers changés et les résultats exacts, et mettre à jour le registre daté sans réécrire les preuves historiques.
+
+## Reprise V6.5.1
+
+Le staging V6.4C du 20 décembre 2026 est observé et conserve la candidate originale. Lire [le contrat de préactivation V6.5.1](../PREACTIVATION_OFFLINE_V65.md). L'intégration du producteur et du vérificateur n'est ni une preuve S09 réelle ni une admission ; poursuivre sur main exclusivement après tests, et ne pas modifier le VPS pendant ce jalon.

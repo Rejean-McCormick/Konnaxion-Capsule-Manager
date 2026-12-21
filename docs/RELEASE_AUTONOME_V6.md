@@ -54,3 +54,7 @@ Les clés privées de signature de capsule et d'autorisation de release sont à 
 ## Reprise actuelle
 
 Voir [registre de qualification](QUALIFICATION_OFFLINE_V6_2026-12-20.md) et [guide IA](ai/RELEASE_AUTONOME_HANDOFF.md). Ce parcours V6.4–V6.7 est un découpage opératoire, pas un numéro de version déjà publié.
+
+## Reprise V6.5.1
+
+Le staging V6.4C du 20 décembre 2026 est observé et conserve la candidate originale. Lire [le contrat de préactivation V6.5.1](PREACTIVATION_OFFLINE_V65.md). L'intégration du producteur et du vérificateur n'est ni une preuve S09 réelle ni une admission ; poursuivre sur main exclusivement après tests, et ne pas modifier le VPS pendant ce jalon.
