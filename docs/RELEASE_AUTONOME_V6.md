@@ -1,7 +1,7 @@
 
 # Capsule autonome V6 — contrat et parcours de release
 
-**Statut :** orientation adoptée par le propriétaire ; implémentation V6 vérifiée localement, initialement dans le worktree historique feat/capsule-offline-v6. La branche de référence est désormais main selon la décision opérateur. Le pack de promotion doit être exécuté et sa réussite vérifiée avant d’affirmer que le code est sur main/GitHub. La production reste non admise.
+**Statut au 21 décembre 2026 :** V6 intégrée dans main (publication V6.5.1 rapportée et contrôlée sur GitHub). Qualification Docker 26 V6.5.5 laboratoire réussie, production non admise. Reprendre selon [V6.6A](NATIVE_GO_LIVE_V66A.md). Les mentions historiques de worktrees et étapes sont conservées pour provenance.
 
 ## Décision et portée
 
@@ -58,3 +58,7 @@ Voir [registre de qualification](QUALIFICATION_OFFLINE_V6_2026-12-20.md) et [gui
 ## Reprise V6.5.1
 
 Le staging V6.4C du 20 décembre 2026 est observé et conserve la candidate originale. Lire [le contrat de préactivation V6.5.1](PREACTIVATION_OFFLINE_V65.md). L'intégration du producteur et du vérificateur n'est ni une preuve S09 réelle ni une admission ; poursuivre sur main exclusivement après tests, et ne pas modifier le VPS pendant ce jalon.
+
+## Reprise actuelle (21 décembre 2026)
+
+Le jalon V6.5.5 a vérifié les huit archives sur Docker 26.1.5/overlay2, sans démarrage ni production. Les commits main V6.5.1 étaient publiés et les 105 tests rapportés réussis. Reprendre via [V6.6A, chaîne native](NATIVE_GO_LIVE_V66A.md), qui prévaut sur l ancien ordre de préparation/admission de ce document. Pas de pipeline parallèle ni nouvelle capsule obligatoire.

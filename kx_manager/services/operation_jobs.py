@@ -169,6 +169,8 @@ def _safe_job_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         "target_mode",
         "copy_capsule",
         "one_click_release",
+        "release_candidate_sha256",
+        "release_prepare_only",
         "source_dir",
         "capsule_output_dir",
     }
@@ -225,7 +227,7 @@ def _operation_request(
     allowed = set(request_class.__dataclass_fields__)
     values = {key: value for key, value in data.items() if key in allowed}
 
-    for key in ("confirmed", "copy_capsule", "build", "verify", "update_existing", "run_security_gate", "start", "plan_only"):
+    for key in ("confirmed", "copy_capsule", "build", "verify", "update_existing", "run_security_gate", "start", "plan_only", "release_prepare_only"):
         if key in values:
             values[key] = _coerce_bool(values[key], default=bool(getattr(request_class, key, False)))
 
@@ -611,7 +613,11 @@ def _run_one_click_release(
         }
     )
 
-    progress_callback("keys", 5, "Preparing persistent Ed25519 release signing keys.")
+    prepare_only = _coerce_bool(data.get("release_prepare_only"))
+    if prepare_only != bool(data.get("release_candidate_sha256")):
+        raise RuntimeError("Pinned candidate selection is only supported in explicit preparation mode")
+    progress_callback("keys", 5, "Verifying existing signed candidate." if prepare_only else
+                      "Preparing persistent Ed25519 release signing keys.")
     prepared = release.prepare_signed_release(data)
     data.update(
         {
@@ -629,10 +635,10 @@ def _run_one_click_release(
     )
     append_job_log(
         job_id,
-        "release: signed capsule built and verified "
-        f"({prepared['capsule_id']} {prepared['capsule_version']})",
+        ("release: existing signed candidate verified " if prepare_only else "release: signed capsule built and verified ")
+        + f"({prepared['capsule_id']} {prepared['capsule_version']})",
     )
-    progress_callback("release", 35, "Signed production capsule built and verified.")
+    progress_callback("release", 35, "Existing signed candidate verified." if prepare_only else "Signed production capsule built and verified.")
 
     client = _AgentHttpExecutionClient(
         base_url=_remote_agent_base_url(data),
@@ -648,7 +654,13 @@ def _run_one_click_release(
     bootstrap_data: dict[str, Any]
     agent_mode = "reuse"
 
-    if _result_ok(pre_agent_health):
+    if prepare_only:
+        # Provisioning and candidate import are separate, operator-controlled native steps.
+        # Do not rewrite trust, refresh a previously-qualified Agent, or bootstrap here.
+        if not _result_ok(pre_agent_health):
+            raise RuntimeError("Preparation requires an already healthy provisioned Agent")
+        bootstrap_data = {"ok": True, "skipped": True, "reason": "preprovisioned_agent"}
+    elif _result_ok(pre_agent_health):
         progress_callback("agent", 43, "Existing Agent healthy; refreshing Agent code and trusted release key.")
         refresh = _refresh_healthy_agent_code(client, data)
         if _result_ok(refresh):
@@ -737,7 +749,11 @@ def _run_one_click_release(
         not _result_ok(status) and any(marker in status_text for marker in absent_markers)
     )
 
-    if _result_ok(status) and not instance_absent:
+    if prepare_only and (instance_absent or not _result_ok(status)):
+        raise RuntimeError("Offline preparation requires an existing instance")
+    if prepare_only:
+        backup = {"ok": True, "skipped": True, "reason": "native_update_owns_verified_backup"}
+    elif _result_ok(status) and not instance_absent:
         progress_callback("backup", 54, "Creating verified pre-deploy backup.")
         backup = client._post(
             "/instances/backup",
@@ -783,9 +799,14 @@ def _run_one_click_release(
     request = _operation_request("deploy_droplet", data, deploy_progress)
     request.build = False
     request.verify = True
-    request.copy_capsule = True
+    request.copy_capsule = not prepare_only
     request.run_security_gate = True
-    request.start = True
+    request.start = not prepare_only
+    if prepare_only:
+        request.release_prepare_only = True
+        request.release_candidate_sha256 = prepared["capsule_sha256"]
+        if release._candidate_sha256(Path(prepared["capsule_file"])) != prepared["capsule_sha256"]:
+            raise RuntimeError("Candidate changed before preparation")
     outcome = deploy.deploy_droplet(request)
     deploy_data = _serialize_result(outcome)
     if not bool(deploy_data.get("ok", getattr(outcome, "ok", False))):
@@ -793,6 +814,16 @@ def _run_one_click_release(
             "Production deployment failed: "
             + str(deploy_data.get("message") or "deploy_droplet returned failure")
         )
+
+    if prepare_only:
+        prepared_data = deploy_data.get("data") or {}
+        if prepared_data.get("release_state") != "prepared-not-admitted" or not prepared_data.get("offline_preparation"):
+            raise RuntimeError("Missing native preparation receipt")
+        return {"ok": True, "action": "deploy_droplet", "message": "Candidate prepared; no activation or admission.",
+                "instance_id": data["instance_id"], "capsule_id": prepared["capsule_id"],
+                "capsule_file": prepared["capsule_file"], "capsule_sha256": prepared["capsule_sha256"],
+                "release_state": "prepared-not-admitted", "activated": False, "production_qualification": False,
+                "backup": prepared_data.get("pre_update_backup"), "deploy": deploy_data}
 
     progress_callback("universes", 96, "Applying packaged Universe manifests.")
     universe_publish = _publish_packaged_universes(
@@ -1421,7 +1452,9 @@ def create_operation_job(action: str, payload: Mapping[str, Any]) -> dict[str, A
         "initialize_production_data": "Initialize Production Data",
         "publish_packaged_universes": "Publish Packaged Universes",
         "deploy_droplet": (
-            "GO LIVE — Production Release"
+            "PREPARE — Existing Candidate"
+            if _coerce_bool(payload.get("release_prepare_only"))
+            else "GO LIVE — Production Release"
             if _coerce_bool(payload.get("one_click_release"))
             else "Deploy Droplet"
         ),

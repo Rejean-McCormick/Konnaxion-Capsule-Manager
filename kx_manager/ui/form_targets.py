@@ -354,6 +354,8 @@ class DropletTargetForm:
     background_job: bool = False
     copy_capsule: bool = True
     one_click_release: bool = False
+    release_candidate_sha256: str | None = None
+    release_prepare_only: bool = False
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "DropletTargetForm":
@@ -547,6 +549,8 @@ class DropletTargetForm:
             background_job=_bool(normalized, "background_job", default=False),
             copy_capsule=_bool(normalized, "copy_capsule", default=True),
             one_click_release=_bool(normalized, "one_click_release", default=False),
+            release_candidate_sha256=str(normalized.get("release_candidate_sha256") or "").strip() or None,
+            release_prepare_only=_bool(normalized, "release_prepare_only", default=False),
         )
 
         # Target configuration requires an existing local SSH key at target-set
@@ -664,6 +668,10 @@ class DeployDropletForm(DropletTargetForm):
         normalized["action"] = "deploy_droplet"
         base = DropletTargetForm.from_mapping(normalized)
 
+        if base.release_candidate_sha256 or base.release_prepare_only:
+            if not (base.one_click_release and base.background_job and base.release_prepare_only
+                    and base.release_candidate_sha256 and base.capsule_file):
+                raise FormValidationError("Candidate preparation requires explicit digest, capsule, and background GO LIVE preparation.", field="release_candidate_sha256")
         if base.capsule_file is None and not base.one_click_release:
             raise FormValidationError(
                 "deploy_droplet requires capsule_file unless one_click_release=true.",

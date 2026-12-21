@@ -11,7 +11,7 @@ Le snapshot Manager remis le 20 décembre à 19 h 59 contient les correctifs Fac
 
 Sources à lire dans le checkout main réel : `kx_builder/package.py`, `kx_builder/verify.py`, `kx_shared/offline_images.py`, `kx_agent/runtime/compose.py`, `kx_agent/security/release_admission.py`, `kx_agent/actions.py`, `kx_manager/services/deploy.py`. Tests : `tests/test_offline_renderer_v62.py`, `tests/test_agent_release_admission_lot1c.py`, `tests/test_branch08_bilateral_admission.py`.
 
-## Étape en cours
+## Étape historique (V6.3.3, remplacée par la reprise V6.6A ci-dessous)
 
 V6.3.3 terminé localement pour la candidate du registre ; reprendre V6.4. Conserver sa signature et les sources épinglées. La documentation peut avancer séparément mais ne change pas la provenance du Builder de la capsule. Ne pas modifier le produit ou les Worlds épinglés pour une mise à jour documentaire. KonnaxionDiag est documenté directement sur main ; conserver son commit historique enregistré dans le reçu candidat, distinct du commit documentaire. Les patches futurs sont traités directement sur main avec des commits vérifiés.
 
@@ -31,3 +31,7 @@ Fournir des blocs PS7 adaptés aux chemins réels. Prévisualiser et vérifier l
 ## Reprise V6.5.1
 
 Le staging V6.4C du 20 décembre 2026 est observé et conserve la candidate originale. Lire [le contrat de préactivation V6.5.1](../PREACTIVATION_OFFLINE_V65.md). L'intégration du producteur et du vérificateur n'est ni une preuve S09 réelle ni une admission ; poursuivre sur main exclusivement après tests, et ne pas modifier le VPS pendant ce jalon.
+
+## Reprise prioritaire du 21 décembre 2026
+
+Lire [V6.6A](../NATIVE_GO_LIVE_V66A.md) avant toute intervention. Les étapes V6.4A–C, V6.5.1 et le test Docker 26 V6.5.5 sont observées; les anciens paragraphes ci-dessus sont historiques. main est la seule branche opératoire. Ne pas réinventer GO LIVE : operation_jobs, deploy, Agent update/start natifs. Ne pas déclarer un résultat préparé comme production saine, ni lancer le vieux bouton de construction pour reprendre la candidate.

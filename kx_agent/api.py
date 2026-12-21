@@ -369,6 +369,8 @@ class InstanceUpdateRequest(APIModel):
     create_pre_update_backup: bool = True
     # The deployment orchestrator owns subsequent network/start steps.
     prepare_only: bool = False
+    prepare_release_images: bool = False
+    release_candidate_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 

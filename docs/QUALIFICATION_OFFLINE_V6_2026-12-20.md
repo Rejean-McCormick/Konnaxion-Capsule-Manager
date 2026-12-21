@@ -52,3 +52,7 @@ Reprendre à V6.4 : SBOM, infrastructure, provenance, contrat de staging, vrais 
 ## Alignement Git demandé ensuite
 
 Le propriétaire a demandé de poursuivre directement sur main, sans branches secondaires. Les identifiants de commits et le nom de branche ci-dessus restent des faits historiques de construction. L’intégration sur main ne change ni les octets de la capsule ni son commit Builder d’origine ; consigner la réussite et le HEAD de publication après exécution réelle du pack.
+
+## Addendum daté du 21 décembre 2026
+
+V6.5.5 : Docker 26.1.5+dfsg1, Compose 2.26.1-4, overlay2, huit archives chargées et huit conteneurs créés sans start (six images distinctes), nettoyage confirmé. `production_qualification=false`. Candidate SHA-256 `db0e9f6e8c9f3546ea2e5d44af16db8c54b88efb374ea2ce9e24ae006a9cca67`; index SBOM SHA-256 `658b0fe5e3457d8d45851308af011777b5cb7d29f28f4a8d1a7077683614faa2`. Rapport opérateur local `v655-20261221-080109132/docker26-probe.json`. Ne pas promouvoir cette mesure comme S09 ou verdict PEP. Voir [V6.6A](NATIVE_GO_LIVE_V66A.md).

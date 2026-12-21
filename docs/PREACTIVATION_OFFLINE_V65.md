@@ -1,6 +1,6 @@
 # V6.5.1 — Evidence de preactivation autonome (contrat)
 
-Statut : implementation a qualifier ; **aucune autorisation ni intervention VPS** par ce pack.
+Statut au 21 decembre 2026 : V6.5.1 integree dans main et V6.5.5 qualifiee en laboratoire. Aucune autorisation de production ; voir V6.6A pour la reprise native. Le texte initial ci-dessous reste historique.
 
 Le jalon V6.4C du 20 decembre a mesure six composants du ReleaseSet sans preuve S09. Docker VPS 26.1.5, Compose 2.26.1, overlay2 classique : le mode propose config-digest doit encore etre teste sur moteur representatif. Deux fichiers Agent en 0666 et politique d'admission absente : verifier l'integrite de l'installation COMPLETE (sources, dependances, unit systemd, parents, identites de confiance) et corriger le provisionnement avant d'executer tout producteur. Les 7 manifestes de backup ne prouvent pas une restauration.
 
@@ -17,3 +17,7 @@ Le fichier Agent-owned `/etc/konnaxion/release-admission/<instance>.json` doit, 
 3. Mettre en place un workflow de preparation sur environnement isole puis sous approbation sur VPS (backup verifie et restauration testee); le producteur n'effectue pas ces actions. Le Gate initial peut signaler des prerequis manquants; ne pas l'assouplir.
 4. KonnaxionDiag doit activer preactivation_required, cibler les preuves signees distinctes, mesurer les composants definitifs et executer les campagnes. Evidence S09 n'est pas un verdict final; le PEP existant reste obligatoire et inchange.
 5. Toute modification du pack infra/provenance ou des octets apres mesure invalide l'identite. Verifier les regles du Compose effectif et le plan de reprise avant le GO LIVE. Maintenir sur main, sans branche secondaire.
+
+## État du 21 décembre 2026
+
+V6.5.5 : Docker 26/overlay2 et huit services qualifiés en laboratoire, pas en production. [V6.6A](NATIVE_GO_LIVE_V66A.md) complète le chemin de préparation natif existant; l installation sur le VPS, la restauration et le provisionnement de confiance restent bloquants.

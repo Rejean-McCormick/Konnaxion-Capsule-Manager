@@ -56,3 +56,7 @@ Ne pas exécuter de commande de déploiement, de remplacement VPS ou de reprise 
 
 Read [DOC-09_Konnaxion_Backup_Restore_Rollback.md](../DOC-09_Konnaxion_Backup_Restore_Rollback.md). The Backup Set and Restore Plan remain authoritative; do not equate a Kristal reference with a verified restore or expand Agent privileges. This is a documentary design, not an adopted contract or new qualified capability.
 <!-- operations-documentary-03-20261211:end -->
+
+## Jalon actuel 21 décembre 2026
+
+[GO LIVE natif V6.6A](../NATIVE_GO_LIVE_V66A.md) : priorité pour reprendre les capsules autonomes. Qualification Docker 26 locale réussie; aucune admission production.

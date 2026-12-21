@@ -1176,6 +1176,7 @@ fi
                 "capsule_path": remote_capsule_path,
                 "create_pre_update_backup": True,
                 "prepare_only": bool(merged_payload.get("prepare_only", True)),
+                **({"prepare_release_images": True, "release_candidate_sha256": merged_payload.get("release_candidate_sha256")} if _bool_payload(merged_payload.get("prepare_release_images"), default=False) else {}),
             },
         )
 

@@ -806,6 +806,9 @@ def handle_instance_update(request: ActionRequest) -> ActionResult:
     if _bool_param(params.get("overwrite_env_files"), default=False):
         raise AgentError("An update cannot regenerate existing secrets.")
     prepare_only = _bool_param(params.get("prepare_only"), default=False)
+    prepare_release_images = _bool_param(params.get("prepare_release_images"), default=False)
+    if prepare_release_images and not prepare_only:
+        raise AgentError("Offline image preparation requires prepare_only")
     compose_path = Path(instance_compose_file(instance_id))
     if not compose_path.is_file():
         raise AgentError("Instance update requires an existing runtime Compose file.")
@@ -841,6 +844,17 @@ def handle_instance_update(request: ActionRequest) -> ActionResult:
     signature, checksums, _ = _verify_capsule(capsule_id)
     if not signature or not checksums:
         raise SecurityGateBlockingError("Update requires an imported, signed, checksum-verified capsule.")
+
+    if prepare_release_images:
+        from kx_agent.security.release_admission import offline_render_image_map, _hash_file
+        from kx_shared.paths import capsule_file
+        expected_archive = str(params.get("release_candidate_sha256") or "")
+        archive = Path(capsule_file(capsule_id))
+        if (len(expected_archive) != 64 or archive.is_symlink() or not archive.is_file()
+                or _hash_file(archive) != "sha256:" + expected_archive):
+            raise SecurityGateBlockingError("Imported capsule archive differs from selected candidate")
+        if not offline_render_image_map(instance_id, capsule_id):
+            raise SecurityGateBlockingError("Agent-owned offline candidate policy required for preparation")
 
     # Preserve the existing network/host unless a caller explicitly requests a
     # different profile. In particular a direct update must not reset a VPS
@@ -894,6 +908,34 @@ def handle_instance_update(request: ActionRequest) -> ActionResult:
                 str(security.data.get("security_status", "")).upper() not in {"PASS", "WARN"} or
                 not security.data.get("security_evidence_file")):
             raise SecurityGateBlockingError("Update Security Gate did not pass.")
+        if prepare_release_images:
+            failure_stage = "offline_image_preparation"
+            from kx_agent.runtime.docker import runtime_for_instance
+            from kx_agent.security.release_admission import (
+                _policy, _offline_root, _read_json, _trusted_path,
+                _measure_offline_images, offline_render_image_map, verify_offline_loaded_capsule,
+            )
+            expected = offline_render_image_map(instance_id, capsule_id)
+            if not expected:
+                raise SecurityGateBlockingError("Offline policy disappeared during preparation")
+            policy = _policy(instance_id)
+            root = _offline_root(policy)
+            selected = _read_json(_trusted_path(root, policy["release_set"]))
+            runtime = runtime_for_instance(instance_id)
+            runtime.validate_available()
+            loaded = _load_capsule_image_archives_for_instance(runtime, instance_id=instance_id,
+                                                               params={"capsule_id": capsule_id})
+            if not loaded.get("ok") or loaded.get("loaded_count") != len(expected):
+                raise SecurityGateBlockingError("Incomplete offline image loading")
+            verify_offline_loaded_capsule(instance_id, loaded)
+            identities = _measure_offline_images(root, policy, selected, runtime)
+            if (identities != sorted(set(expected.values())) or _policy(instance_id) != policy
+                    or _hash_file(archive) != "sha256:" + expected_archive):
+                raise SecurityGateBlockingError("Offline image measurement or policy drift")
+            data["offline_preparation"] = {"capsule_id": capsule_id,
+                                            "services": len(expected), "image_ids": identities,
+                                            "capsule_sha256": expected_archive,
+                                            "activated": False, "admitted": False}
     except Exception as exc:
         try:
             _restore_update_files(snapshot)
@@ -1763,6 +1805,11 @@ def handle_security_check(request: ActionRequest) -> ActionResult:
         env=env,
     )
 
+    # Offline allowlist comes from the protected Agent policy and matching signed
+    # imported inventory, not tags or caller-supplied values. Gate still verifies
+    # the capsule signature/checksums and all normal checks.
+    from kx_agent.security.release_admission import offline_render_image_map
+    offline_allowed = offline_render_image_map(instance_id, capsule_id) if capsule_id else None
     context = context_from_compose(
         instance_id=instance_id,
         compose=loaded_compose,
@@ -1775,7 +1822,7 @@ def handle_security_check(request: ActionRequest) -> ActionResult:
         admin_surface_private=runtime_evidence.admin_surface_private,
         postgres_public=runtime_evidence.postgres_public,
         redis_public=runtime_evidence.redis_public,
-        allowed_images=runtime_evidence.allowed_images,
+        allowed_images=tuple(offline_allowed.values()) if offline_allowed else runtime_evidence.allowed_images,
     )
 
     report = run_security_gate(context)

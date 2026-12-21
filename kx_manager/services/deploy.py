@@ -182,6 +182,8 @@ class DropletDeployRequest(BaseDeployRequest):
 
     confirmed: bool = False
     copy_capsule: bool = True
+    release_prepare_only: bool = False
+    release_candidate_sha256: str | None = None
 
 
 def deploy_local(request: LocalDeployRequest) -> DeployResult:
@@ -300,10 +302,20 @@ def deploy_droplet(request: DropletDeployRequest) -> DeployResult:
         _report_progress(request, "contract", 61, "Checking remote Agent deployment contract.")
         _require_current_droplet_agent_import_contract(request, result)
 
-        _report_progress(request, "import", 68, "Importing capsule on Droplet.")
-        _import_capsule(request, capsule_file, result, remote=True)
+        if request.release_prepare_only:
+            _report_progress(request, "import", 68, "Using previously verified and imported candidate.")
+        else:
+            _report_progress(request, "import", 68, "Importing capsule on Droplet.")
+            _import_capsule(request, capsule_file, result, remote=True)
         _report_progress(request, "instance", 78, "Creating or updating Konnaxion instance.")
         _create_or_update_instance(request, result, remote=True)
+        if request.release_prepare_only:
+            result.ok = True
+            result.message = "Candidate prepared and measured; not admitted or activated."
+            result.data.update({"release_state": "prepared-not-admitted", "activated": False,
+                                "production_qualification": False, "capsule_id": request.capsule_id})
+            _report_progress(request, "complete", 100, result.message)
+            return result
         _report_progress(request, "network", 85, "Applying public VPS network profile.")
         _set_network_profile(request, result, remote=True)
         _report_progress(request, "security", 91, "Running deployment security gate.")
@@ -847,7 +859,10 @@ def _create_or_update_instance(
     if request.update_existing:
         payload.update(_active_capsule_payload(request, result, remote=remote))
         payload["prepare_only"] = True
-        _call_backend_step(
+        if getattr(request, "release_prepare_only", False):
+            payload["prepare_release_images"] = True
+            payload["release_candidate_sha256"] = request.release_candidate_sha256
+        response = _call_backend_step(
             request,
             result,
             step_name="update_instance",
@@ -860,6 +875,19 @@ def _create_or_update_instance(
             planned_message="Instance update preparation planned.",
             success_message="Instance update prepared; start and qualification pending.",
         )
+        if getattr(request, "release_prepare_only", False) and not request.plan_only:
+            raw = _object_to_data(response)
+            body = raw.get("data") or raw
+            evidence = body.get("offline_preparation")
+            backup = body.get("pre_update_backup")
+            if (not isinstance(backup, Mapping) or backup.get("verified") is not True
+                    or not isinstance(evidence, Mapping) or evidence.get("capsule_id") != request.capsule_id
+                    or evidence.get("capsule_sha256") != request.release_candidate_sha256
+                    or evidence.get("activated") is not False or evidence.get("admitted") is not False
+                    or not evidence.get("image_ids")):
+                raise DeployExecutionError("Agent did not return measured offline preparation receipt")
+            result.data["offline_preparation"] = dict(evidence)
+            result.data["pre_update_backup"] = dict(backup)
         return
 
     _call_backend_step(
@@ -1372,6 +1400,10 @@ def _validate_local_target_request(request: BaseDeployRequest) -> None:
 def _validate_droplet_request(request: DropletDeployRequest) -> None:
     _validate_common_request(request)
     _validate_droplet_connection_fields(request)
+    if request.release_prepare_only and (request.start or request.copy_capsule or request.build or request.plan_only
+            or not request.verify or not request.run_security_gate or not request.update_existing
+            or not fullmatch(r"[a-f0-9]{64}", request.release_candidate_sha256 or "")):
+        raise DeployValidationError("Offline preparation requires an existing imported candidate, no copy/build/start, and all checks")
 
     if request.target_mode != TARGET_DROPLET:
         raise DeployValidationError("Droplet deployment requires droplet target mode.")

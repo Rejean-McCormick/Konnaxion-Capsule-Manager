@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
@@ -76,15 +77,47 @@ def _make_manager_bootstrap_archive() -> Path:
 
     archive_path = Path(raw_path)
 
-    with tarfile.open(archive_path, "w:gz") as archive:
-        for path in sorted(root.rglob("*")):
-            if not _should_include_bootstrap_path(path, root):
-                continue
-
-            relative = path.relative_to(root)
-            archive.add(path, arcname=str(relative))
-
-    return archive_path
+    try:
+        # Git, not recursive tar.add(), supplies the allowlist and executable bits.
+        # No untracked files, Windows 0666 modes, nested .git or local venv.
+        branch = subprocess.check_output(
+            ["git", "-C", str(root), "branch", "--show-current"], text=True
+        ).strip()
+        dirty = subprocess.check_output(
+            ["git", "-C", str(root), "status", "--porcelain"], text=True
+        )
+        if branch != "main" or dirty.strip():
+            raise RuntimeError("Agent refresh requires a clean committed main checkout")
+        subprocess.run(
+            ["git", "-C", str(root), "-c", "tar.umask=0022", "archive",
+             "--format=tar.gz", "--output=" + str(archive_path), "HEAD"],
+            check=True,
+        )
+        required = {"kx_agent/actions.py", "kx_agent/runtime/compose.py",
+                    "kx_agent/security/release_admission.py", "kx_agent/security/preactivation.py",
+                    "kx_shared/offline_images.py", "kx_manager/services/operation_jobs.py",
+                    "kx_builder/package.py", "kx_cli/main.py", "pyproject.toml", "uv.lock"}
+        seen = set()
+        with tarfile.open(archive_path, "r:gz") as archive:
+            for member in archive:
+                name = member.name.rstrip("/")
+                parts = name.split("/")
+                if (not name or name.startswith("/") or "\\" in name
+                        or any(part in {"", ".", ".."} for part in parts)
+                        or name in seen or not (member.isfile() or member.isdir())
+                        or member.mode & 0o022
+                        or set(parts) & (BOOTSTRAP_ARCHIVE_EXCLUDED_PARTS - {"runtime", "dist", "build"})
+                        or parts[0] in {"runtime", "dist", "build"}
+                        or parts[-1] in {".env", "agent.token"}
+                        or parts[-1].lower().endswith((".pem", ".key", ".p12", ".pfx"))):
+                    raise RuntimeError("Unsafe tracked Agent archive member: " + name)
+                seen.add(name)
+        if not required <= seen:
+            raise RuntimeError("Agent archive lacks required V6 files")
+        return archive_path
+    except BaseException:
+        archive_path.unlink(missing_ok=True)
+        raise
 
 
 def _remote_bootstrap_command(
@@ -107,6 +140,7 @@ def _remote_bootstrap_command(
     quoted_instance_id = shlex.quote(instance_id)
 
     return f"""set -e
+umask 022
 export DEBIAN_FRONTEND=noninteractive
 
 KX_ROOT={quoted_root}
@@ -282,7 +316,11 @@ fi
 # Keep the venv cache but replace the shipped source tree. Hidden .venv is not
 # removed by this glob. The token is restored/generated immediately afterwards.
 rm -rf "$KX_MANAGER_DIR"/*
-tar -xzf {quoted_archive} -C "$KX_MANAGER_DIR"
+tar --no-same-owner --no-same-permissions -xzf {quoted_archive} -C "$KX_MANAGER_DIR"
+for code_dir in kx_agent kx_manager kx_builder kx_shared kx_cli; do
+  test -d "$KX_MANAGER_DIR/$code_dir"
+  test -z "$(find "$KX_MANAGER_DIR/$code_dir" -xdev \\( -type f -o -type d \\) \\( ! -user root -o -perm /022 \\) -print -quit)"
+done
 rm -f {quoted_archive}
 
 cd "$KX_MANAGER_DIR"
@@ -425,6 +463,7 @@ def _remote_refresh_agent_command(
     quoted_manager = shlex.quote(remote_manager_dir)
 
     return f"""set -e
+umask 022
 KX_ROOT={quoted_root}
 KX_MANAGER_DIR={quoted_manager}
 KX_AGENT_USER=kx-agent
@@ -443,7 +482,11 @@ fi
 
 mkdir -p "$KX_MANAGER_DIR"
 rm -rf "$KX_MANAGER_DIR"/*
-tar -xzf {quoted_archive} -C "$KX_MANAGER_DIR"
+tar --no-same-owner --no-same-permissions -xzf {quoted_archive} -C "$KX_MANAGER_DIR"
+for code_dir in kx_agent kx_manager kx_builder kx_shared kx_cli; do
+  test -d "$KX_MANAGER_DIR/$code_dir"
+  test -z "$(find "$KX_MANAGER_DIR/$code_dir" -xdev \\( -type f -o -type d \\) \\( ! -user root -o -perm /022 \\) -print -quit)"
+done
 rm -f {quoted_archive}
 
 cd "$KX_MANAGER_DIR"

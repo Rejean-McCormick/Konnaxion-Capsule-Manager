@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -105,10 +106,56 @@ def ensure_release_signing_keys(payload: Mapping[str, Any] | None = None) -> dic
     }
 
 
+def _candidate_sha256(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def prepare_existing_signed_release(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Verify the exact existing release with the persistent release public key."""
+    from kx_builder.verify import verify_capsule_file
+
+    expected = str(payload.get("release_candidate_sha256") or "").strip().lower()
+    if not re.fullmatch(r"[a-f0-9]{64}", expected):
+        raise RuntimeError("Existing candidate requires an explicit SHA-256")
+    raw = str(payload.get("capsule_file") or "").strip()
+    if not raw:
+        raise RuntimeError("Existing candidate path is mandatory")
+    capsule = Path(raw).expanduser()
+    if not capsule.is_file() or capsule.is_symlink() or capsule.suffix != ".kxcap":
+        raise RuntimeError("Existing candidate is missing or unsafe")
+    capsule = capsule.resolve(strict=True)
+    if _candidate_sha256(capsule) != expected:
+        raise RuntimeError("Existing candidate SHA-256 differs from selection")
+    _, public_path = release_signing_paths(payload)
+    if not public_path.is_file() or public_path.is_symlink():
+        raise RuntimeError("Persistent release public key is missing or linked")
+    public_bytes = public_path.read_bytes()
+    report = verify_capsule_file(capsule, strict=True, public_key=public_bytes,
+                                 require_signature_verifier=True)
+    manifest = report.get("manifest") or {}
+    cid = report.get("capsule_id")
+    version = report.get("capsule_version")
+    if (not report.get("ok") or manifest.get("channel") != RELEASE_CHANNEL
+            or not isinstance(cid, str) or capsule.name != cid + ".kxcap"
+            or not version or _candidate_sha256(capsule) != expected
+            or public_path.read_bytes() != public_bytes):
+        raise RuntimeError("Existing candidate strict release verification failed")
+    return {"capsule_id": cid, "capsule_version": version, "capsule_file": str(capsule),
+            "channel": RELEASE_CHANNEL, "network_profile": "public_vps",
+            "public_key_file": str(public_path),
+            "public_key_fingerprint": public_key_fingerprint_sha256(load_public_key_pem(public_path)),
+            "public_key_file_sha256": hashlib.sha256(public_bytes).hexdigest(),
+            "signing_keys_created": False, "capsule_sha256": expected,
+            "build": {"skipped": True, "reason": "existing-candidate"}, "verify": report}
+
+
 def prepare_signed_release(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Generate/validate keys, build today's signed release capsule, and verify it."""
 
     data = dict(payload)
+    if data.get("release_candidate_sha256") is not None:
+        return prepare_existing_signed_release(data)
     keys = ensure_release_signing_keys(data)
     source_dir = _path_text(data.get("source_dir"), DEFAULT_SOURCE_DIR)
     output_dir = _path_text(data.get("capsule_output_dir"), DEFAULT_CAPSULE_OUTPUT_DIR)
@@ -125,7 +172,7 @@ def prepare_signed_release(payload: Mapping[str, Any]) -> dict[str, Any]:
         capsule_version=capsule_version,
         channel=RELEASE_CHANNEL,
         network_profile="public_vps",
-        force=True,
+        force=False,
         signing_key_file=keys["private_key_file"],
         public_key_file=keys["public_key_file"],
     )
