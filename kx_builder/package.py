@@ -2345,7 +2345,7 @@ def _docker_save_image(*, image: str, archive: Path) -> None:
         raise PackageError(f"Docker image is not available locally: {image}")
 
     _run_docker_command(
-        ("docker", "save", "--output", str(archive), image),
+        ("docker", "save", "--platform", "linux/amd64", "--output", str(archive), image),
         action=f"export image {image}",
         timeout_seconds=1800,
     )
@@ -2500,7 +2500,7 @@ def _export_runtime_image_archives(
         from kx_shared.offline_images import docker_archive_image_id
         config_id = docker_archive_image_id(archive, image)
         inspected = _run_docker_command(
-            ("docker", "image", "inspect", image, "--format", "{{.Id}}"),
+            ("docker", "image", "inspect", "--platform", "linux/amd64", image, "--format", "{{.Id}}"),
             action=f"verify exported image identity {image}",
             timeout_seconds=30,
         ).stdout.strip()
