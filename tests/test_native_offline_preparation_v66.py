@@ -145,9 +145,10 @@ def test_native_prepare_job_never_refreshes_or_publishes(tmp_path, monkeypatch):
             data={'release_state':'prepared-not-admitted', 'offline_preparation': {'capsule_sha256':digest},
                   'pre_update_backup':{'verified':True}})
     monkeypatch.setattr(deploy, 'deploy_droplet', native_deploy)
-    result = jobs._run_one_click_release('fixture', {'instance_id':'test', 'droplet_host':'example.invalid',
+    result = jobs._run_one_click_release('fixture', {'instance_id':'test', 'droplet_name':'fixture-vps', 'droplet_host':'example.invalid',
         'droplet_user':'kx-admin', 'domain':'example.invalid', 'capsule_file':str(capsule),
         'release_candidate_sha256':digest, 'release_prepare_only':True}, lambda *a, **kw: None)
+    assert result.get('ok') is True, result.get('message')
     assert result['release_state'] == 'prepared-not-admitted'
     assert result['activated'] is False and result['production_qualification'] is False
 

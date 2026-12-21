@@ -22,3 +22,23 @@ Le journal opérateur montre Docker 26.1.5+dfsg1, Compose 2.26.1-4, overlay2 cla
 3. Planifier le transfert et import préalables via les actions natives, avec validation de la destination et de l'identité et sans écrasement. Préparer la politique Agent-owned et les composants ReleaseSet, les clés publiques/privée Gate distinctes, les permissions exactes. L'exécution de ce provisionnement et l'appel de préparation sont des **jalons distincts encore non réalisés**; ne pas appeler la préparation tant qu'ils manquent. Le modèle de politique n'est pas une autorisation.
 4. Utiliser le producteur V6.5.1 (`kx_agent.security.preactivation`) sur la préparation réellement mesurée. KonnaxionDiag doit obtenir ses preuves et son vrai verdict signé, indépendant, frais; PEP strict non modifié. `instance.start` est déjà natif. L'enchaînement final reprise/admission → activation → publication Universe et santé finale reste à intégrer/tester pour la candidate préparée; ne pas cliquer sur l'ancien bouton GO LIVE build-and-deploy pour reprendre cette candidate.
 5. Une seule activation sous approbation explicite après toutes les portes. Ne pas confondre résultat d'installation, preuve laboratoire, préparation VPS et mise en production.
+
+
+## Reprise V6.6A.1 — 21 décembre 2026
+
+Premier passage Windows : 119 tests réussis, 6 échecs, aucun push. Le commit
+local `48327f37fbae9e88ebf66692943ac47629f7a073` est conservé. Trois tests
+simulés héritaient des variables Droplet/Netcup de l'opérateur; corriger les
+fixtures, sans modifier les priorités de configuration ni le preflight Netcup.
+Trois régressions étaient déjà présentes dans le bootstrap historique des
+données initiales : lecture exacte de l'URI transférée, échappement du contrôle
+backslash et compatibilité du paramètre transaction_timeout de PG17 avec PG16.
+Le pack rétablit ces protections, identifie la version cible et prépare le SQL
+compatible avant l'arrêt des services. Pour cette voie PG16, nettoyage et
+restauration utilisent une transaction commune. Ce correctif ciblé ne garantit
+pas la portabilité de tous les schémas de PG17 vers PG16. Une restauration réelle
+sur base jetable reste à qualifier séparément. **Ne jamais appeler le bootstrap
+des données initiales pour la mise à jour du VPS existant.** La voie autonome
+native, l'admission Agent-owned et les étapes restantes ci-dessus sont inchangées.
+Relancer exactement les 13 fichiers de tests avec Diag réel, sans échecs ni skip,
+puis publier les deux commits locaux sur main uniquement.

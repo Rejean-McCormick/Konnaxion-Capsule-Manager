@@ -997,6 +997,7 @@ def _run_initial_production_data(
 ) -> dict[str, Any]:
     """Bootstrap the selected production instance from the local Konnaxion Neon DB."""
 
+    import hashlib
     import httpx
 
     from kx_manager.ui.agent_execution_client import (
@@ -1030,7 +1031,9 @@ def _run_initial_production_data(
     fd, local_name = tempfile.mkstemp(prefix="konnaxion-source-db-", suffix=".url")
     os.close(fd)
     local_secret = Path(local_name)
-    local_secret.write_text(source_url, encoding="utf-8")
+    source_bytes = source_url.encode("utf-8")
+    local_secret.write_bytes(source_bytes)
+    source_sha256 = hashlib.sha256(source_bytes).hexdigest()
     try:
         os.chmod(local_secret, 0o600)
     except OSError:
@@ -1055,6 +1058,7 @@ INSTANCE={q_instance}
 PROJECT={q_project}
 DOMAIN={q_domain}
 SOURCE_FILE={q_remote_secret}
+SOURCE_SHA256={source_sha256}
 COMPOSE="$ROOT/instances/$INSTANCE/state/docker-compose.runtime.yml"
 PY="$ROOT/manager/.venv/bin/python"
 TMP="$ROOT/tmp/production-data-bootstrap-{job_id}"
@@ -1069,9 +1073,24 @@ trap cleanup EXIT
 dc() {{ docker compose -p "$PROJECT" -f "$COMPOSE" "$@"; }}
 
 echo PHASE=source-check
+# Preserve the canonical URI exactly: no nested CR/LF filters, no logging.
+if [ "$(sha256sum "$SOURCE_FILE" | cut -d ' ' -f1)" != "$SOURCE_SHA256" ]; then
+    echo "Source database URL failed transfer validation: digest mismatch." >&2; exit 44
+fi
+SOURCE_URL="$(cat "$SOURCE_FILE")"
+case "$SOURCE_URL" in
+    *\\\\*) echo "Source database URL failed transfer validation: invalid backslash." >&2; exit 44;;
+    postgres://*|postgresql://*) ;;
+    *) echo "Source database URL failed transfer validation: invalid scheme." >&2; exit 44;;
+esac
+unset SOURCE_URL
+SOURCE_PG_VERSION_NUM="$(docker run --rm -v "$SOURCE_FILE:/run/source.url:ro" postgres:17 sh -ceu 'u=$(cat /run/source.url); psql "$u" -X -v ON_ERROR_STOP=1 -Atc "SHOW server_version_num;"')"
+case "$SOURCE_PG_VERSION_NUM" in ''|*[!0-9]*) echo "Invalid source PostgreSQL version." >&2; exit 44;; esac
 dc up -d postgres redis >/dev/null
-SOURCE_WORLDS="$(docker run --rm -v "$SOURCE_FILE:/run/source.url:ro" postgres:17 sh -ceu 'u=$(tr -d '\\r\\n' </run/source.url); psql "$u" -v ON_ERROR_STOP=1 -Atc "select count(*) from public.worlds_world;"')"
-SOURCE_KX="$(docker run --rm -v "$SOURCE_FILE:/run/source.url:ro" postgres:17 sh -ceu 'u=$(tr -d '\\r\\n' </run/source.url); psql "$u" -v ON_ERROR_STOP=1 -Atc "select count(*) from pg_namespace where nspname ~ '\\''^kx_'\\'';"')"
+TARGET_PG_VERSION_NUM="$(dc exec -T postgres psql -X -U "$PGUSER" -d "$PGDB" -v ON_ERROR_STOP=1 -Atc 'SHOW server_version_num;')"
+case "$TARGET_PG_VERSION_NUM" in ''|*[!0-9]*) echo "Invalid target PostgreSQL version." >&2; exit 44;; esac
+SOURCE_WORLDS="$(docker run --rm -v "$SOURCE_FILE:/run/source.url:ro" postgres:17 sh -ceu 'u=$(cat /run/source.url); psql "$u" -v ON_ERROR_STOP=1 -Atc "select count(*) from public.worlds_world;"')"
+SOURCE_KX="$(docker run --rm -v "$SOURCE_FILE:/run/source.url:ro" postgres:17 sh -ceu 'u=$(cat /run/source.url); psql "$u" -v ON_ERROR_STOP=1 -Atc "select count(*) from pg_namespace where nspname ~ '\\''^kx_'\\'';"')"
 echo SOURCE_WORLDS="$SOURCE_WORLDS"
 echo SOURCE_KX_SCHEMAS="$SOURCE_KX"
 if [ "$SOURCE_WORLDS" != "8" ]; then echo "Expected 8 source Worlds, got $SOURCE_WORLDS" >&2; exit 45; fi
@@ -1085,15 +1104,30 @@ echo TARGET_EXISTING_WORLDS="$TARGET_WORLDS"
 if [ "$TARGET_WORLDS" != "0" ]; then echo "Target already contains World data; refusing destructive bootstrap." >&2; exit 42; fi
 
 echo PHASE=dump
-docker run --rm -v "$SOURCE_FILE:/run/source.url:ro" postgres:17 sh -ceu 'u=$(tr -d '\\r\\n' </run/source.url); pg_dump "$u" --format=custom --no-owner --no-acl' > "$TMP/neon.dump"
+docker run --rm -v "$SOURCE_FILE:/run/source.url:ro" postgres:17 sh -ceu 'u=$(cat /run/source.url); pg_dump "$u" --format=custom --no-owner --no-acl' > "$TMP/neon.dump"
 test -s "$TMP/neon.dump"
 docker run --rm -i postgres:17 pg_restore -l < "$TMP/neon.dump" >/dev/null
+
+# PG17 pg_restore emits a setting absent from PG16. Prepare compatibility
+# SQL before stopping services or touching the target database. Only remove
+# the verified preamble line, never matching text from table data or functions.
+if [ "$TARGET_PG_VERSION_NUM" -lt 170000 ]; then
+    echo RESTORE_COMPAT=strip_transaction_timeout
+    docker run --rm -i postgres:17 pg_restore --no-owner --no-acl --exit-on-error --file=- < "$TMP/neon.dump" > "$TMP/neon.sql"
+    TIMEOUT_LINE="$(awk 'NR <= 30 && prev == "SET idle_in_transaction_session_timeout = 0;" && $0 == "SET transaction_timeout = 0;" {{print NR; exit}} {{prev=$0}}' "$TMP/neon.sql")"
+    case "$TIMEOUT_LINE" in ''|*[!0-9]*) echo "Unexpected PG17 SQL preamble; refusing restore." >&2; exit 46;; esac
+    {{
+        head -n "$TIMEOUT_LINE" "$TMP/neon.sql" | sed '/^SET transaction_timeout = 0;$/d'
+        tail -n "+$((TIMEOUT_LINE+1))" "$TMP/neon.sql"
+    }} > "$TMP/neon.compat.sql"
+    test -s "$TMP/neon.compat.sql"
+fi
 
 echo PHASE=stop
 dc stop django-api celeryworker celerybeat frontend-next media-nginx traefik >/dev/null 2>&1 || true
 
 echo PHASE=clean
-dc exec -T postgres psql -U "$PGUSER" -d "$PGDB" -v ON_ERROR_STOP=1 <<'SQL'
+cat > "$TMP/clean.sql" <<'SQL'
 DO $$
 DECLARE r record;
 BEGIN
@@ -1108,13 +1142,21 @@ END $$;
 DROP SCHEMA public CASCADE;
 CREATE SCHEMA public AUTHORIZATION konnaxion;
 SQL
+if [ "$TARGET_PG_VERSION_NUM" -ge 170000 ]; then
+    dc exec -T postgres psql -X -U "$PGUSER" -d "$PGDB" -v ON_ERROR_STOP=1 --single-transaction < "$TMP/clean.sql"
+fi
 
 echo PHASE=restore
 CID="$(dc ps -q postgres)"
 NETWORK="$(docker inspect "$CID" --format '{{{{range $n, $_ := .NetworkSettings.Networks}}}}{{{{$n}}}}{{{{"\\n"}}}}{{{{end}}}}' | head -n1)"
 PGPASSWORD="$(KX_ROOT="$ROOT" "$PY" -c 'import sys; from kx_agent.instances import secrets as s; e=s.read_env_file(s.instance_env_dir(sys.argv[1]) / s.POSTGRES_ENV_FILE); print(e["POSTGRES_PASSWORD"])' "$INSTANCE")"
-docker run --rm -i --network "$NETWORK" -e PGPASSWORD="$PGPASSWORD" postgres:17 \\
+if [ "$TARGET_PG_VERSION_NUM" -lt 170000 ]; then
+    cat "$TMP/clean.sql" "$TMP/neon.compat.sql" | docker run --rm -i --network "$NETWORK" -e PGPASSWORD="$PGPASSWORD" postgres:17 \\
+        psql -X -v ON_ERROR_STOP=1 --single-transaction -h postgres -U "$PGUSER" -d "$PGDB" -f -
+else
+    docker run --rm -i --network "$NETWORK" -e PGPASSWORD="$PGPASSWORD" postgres:17 \\
     pg_restore -h postgres -U "$PGUSER" -d "$PGDB" --no-owner --no-acl --exit-on-error --single-transaction < "$TMP/neon.dump"
+fi
 unset PGPASSWORD
 
 echo PHASE=verify

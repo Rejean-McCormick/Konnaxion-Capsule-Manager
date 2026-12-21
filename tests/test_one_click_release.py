@@ -1,9 +1,25 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+
+def _isolate_droplet_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep simulated operator targets independent of the actual .env."""
+    aliases = {
+        "KX_SSH_KEY_PATH", "KX_SSH_PORT", "KX_REMOTE_KX_ROOT",
+        "KX_TARGET_RUNTIME_ROOT", "KX_REMOTE_CAPSULE_DIR",
+        "KX_TARGET_CAPSULE_DIR", "KX_PUBLIC_HOST_ALIASES",
+        "KX_REMOTE_AGENT_URL",
+    }
+    for key in tuple(os.environ):
+        if key.startswith("KX_DROPLET_") or key in aliases:
+            monkeypatch.delenv(key, raising=False)
+    # Exercise the real overrides function, but never inherit Netcup identity.
+    monkeypatch.setenv("KX_DROPLET_NAME", "fixture-vps")
 
 
 def test_dashboard_has_single_go_live_button() -> None:
@@ -111,6 +127,8 @@ def test_one_click_release_orchestrates_backup_deploy_and_final_health(
     from kx_manager.services import deploy, operation_jobs, release
     from kx_manager.ui import action_backends, agent_execution_client
     from kx_manager.ui.action_models import GuiActionResult
+
+    _isolate_droplet_environment(monkeypatch)
 
     capsule = tmp_path / "release.kxcap"
     capsule.write_bytes(b"signed")
@@ -231,7 +249,7 @@ def test_one_click_release_orchestrates_backup_deploy_and_final_health(
         lambda phase, progress, message, data=None: events.append((phase, progress, message)),
     )
 
-    assert result["ok"] is True
+    assert result["ok"] is True, result.get("message")
     assert result["public_url"] == "https://example.test"
     assert result["agent_mode"] == "refresh"
     assert bootstrap_calls == []
@@ -365,6 +383,8 @@ def test_one_click_runtime_prefers_operator_env_over_job_payload(
     from kx_manager.services import deploy, operation_jobs, release
     from kx_manager.ui import agent_execution_client
 
+    _isolate_droplet_environment(monkeypatch)
+
     capsule = tmp_path / "release.kxcap"
     capsule.write_bytes(b"signed")
     public_key = tmp_path / "release-public.pem"
@@ -409,7 +429,7 @@ def test_one_click_runtime_prefers_operator_env_over_job_payload(
         "droplet_host":"203.0.113.10", "droplet_user":"root", "ssh_key_path":str(tmp_path/"old"),
         "remote_kx_root":"/opt/konnaxion", "remote_capsule_dir":"/opt/konnaxion/capsules", "domain":"example.test"
     }, lambda *args, **kwargs: None)
-    assert result["ok"] is True
+    assert result["ok"] is True, result.get("message")
     assert seen["droplet_user"] == "deploy"
     assert seen["ssh_key_path"] == str(prod_key)
 
