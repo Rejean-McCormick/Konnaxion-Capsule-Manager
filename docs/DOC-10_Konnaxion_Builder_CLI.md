@@ -17,6 +17,11 @@ depends_on:
 
 # DOC-10 — Konnaxion Builder CLI
 
+<!-- kx-offline-v6:begin -->
+> **Complément V6 — mode autonome.** Voir [le contrat offline](RELEASE_AUTONOME_V6.md). Les exemples historiques à tags ou registre ne remplacent pas les références immuables qualifiées du mode offline. Les exigences de signature, admission et reprise demeurent obligatoires.
+<!-- kx-offline-v6:end -->
+
+
 ## 0. Purpose
 
 This document defines the canonical command-line interface for building, verifying, exporting, and inspecting a `Konnaxion Capsule`.
@@ -2078,5 +2083,3 @@ uv run kx-builder capsule build \
 
 uv run kx-builder capsule verify C:\mycode\Konnaxion\runtime\capsules\konnaxion-v14-demo-2026.05.02.kxcap
 ```
-
-

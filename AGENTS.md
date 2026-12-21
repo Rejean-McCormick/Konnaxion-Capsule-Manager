@@ -4,6 +4,13 @@
 
 # Consignes agents — Konnaxion_Capsule_Manager
 
+<!-- kx-offline-v6:begin -->
+## Chantier V6 — source et qualification réelles
+
+Lire [le guide de reprise IA](docs/ai/RELEASE_AUTONOME_HANDOFF.md), [le contrat autonome](docs/RELEASE_AUTONOME_V6.md) et [le registre daté](docs/QUALIFICATION_OFFLINE_V6_2026-12-20.md) avant d'intervenir sur Docker, capsules, qualification ou déploiement. Vérifier le worktree réel ; ne pas confondre état GitHub, branche V6 et ancienne capture. Pas de promotion de preuve ni d'effet distant implicite.
+<!-- kx-offline-v6:end -->
+
+
 > Proposition rédigée à partir du SmartDump du 20 novembre 2026. Ce fichier ne remplace pas une décision, un contrat ni une politique du propriétaire. En cas de consigne plus récente, **la consigne propriétaire prévaut**.
 
 - Commencer par [`docs/ai/INDEX.md`](docs/ai/INDEX.md), puis [`docs/ai/AI_CONTEXT.md`](docs/ai/AI_CONTEXT.md).
@@ -14,3 +21,6 @@
 - Ne lancer ni effet distant, ni déploiement, ni publication, ni migration, ni promotion de preuves sans approbation explicite.
 - Les rapports RepoSurveyor sont des **profils d'ingénierie**, pas des certificats de maturité. Ne pas les inventer.
 - Le Framework Kristal v11 reste facultatif et non bloquant, sauf contrat adopté explicitement par ce propriétaire.
+
+
+**Politique Git du propriétaire :** travailler directement sur la branche principale main. Ne pas créer de branche secondaire d’initiative IA. Avant modification, vérifier main, son état propre, son origine et les commits attendus ; ne jamais utiliser de force-push, reset destructif ou réécriture de l’historique. Les commits V6 historiques sont intégrés par avance rapide et leurs worktrees ne sont retirés qu’après vérification.

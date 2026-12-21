@@ -11,6 +11,11 @@
 
 # Konnaxion Capsule Manager — Netcup Clean Rebuild / GO LIVE
 
+<!-- kx-offline-v6:begin -->
+> **Alignement offline V6 (20 décembre 2026).** Voir [le contrat et le parcours de release](docs/RELEASE_AUTONOME_V6.md) et [les preuves datées](docs/QUALIFICATION_OFFLINE_V6_2026-12-20.md). Le mode historique de registre n'est pas supprimé ; le mode autonome distinct a été testé localement et doit être intégré à main par le pack de promotion ; aucune admission de production.
+<!-- kx-offline-v6:end -->
+
+
 New pre-production workflow for a freshly reinstalled Netcup VPS:
 
 - provider-side Format/Reinstall entry point and instructions;

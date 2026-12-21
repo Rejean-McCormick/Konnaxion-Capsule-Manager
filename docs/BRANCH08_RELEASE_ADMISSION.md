@@ -1,5 +1,10 @@
 # Branch 08 — Agent-measured ReleaseSet and independent KonnaxionDiag admission
 
+<!-- kx-offline-v6:begin -->
+> **Complément V6 — mode autonome.** Voir [le contrat offline](RELEASE_AUTONOME_V6.md). Les exemples historiques à tags ou registre ne remplacent pas les références immuables qualifiées du mode offline. Les exigences de signature, admission et reprise demeurent obligatoires.
+<!-- kx-offline-v6:end -->
+
+
 **Status:** owner source implementation + synthetic bilateral tests; no live VPS activation or deployment.
 
 ## Authority and order

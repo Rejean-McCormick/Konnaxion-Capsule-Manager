@@ -1,5 +1,10 @@
 # Safe instance update lifecycle
 
+<!-- kx-offline-v6:begin -->
+> **Complément V6 — mode autonome.** Voir [le contrat offline](RELEASE_AUTONOME_V6.md). Les exemples historiques à tags ou registre ne remplacent pas les références immuables qualifiées du mode offline. Les exigences de signature, admission et reprise demeurent obligatoires.
+<!-- kx-offline-v6:end -->
+
+
 ## Scope and provenance
 
 Based on the 2026-12-01 Capsule Manager snapshot plus the installed database source-of-truth overlay. This change does not modify the Konnaxion application, the running demo, PostgreSQL data, LattiK, or release-admission policy.

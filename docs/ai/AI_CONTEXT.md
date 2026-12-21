@@ -5,6 +5,13 @@
 <!-- kOA Doc Server · Docs IA · lot 03 · projet : Konnaxion_Capsule_Manager · proposition dérivée à valider -->
 # Contexte IA — Konnaxion_Capsule_Manager
 
+<!-- kx-offline-v6:begin -->
+## Reprise du chantier GO LIVE offline V6
+
+Commencer par [le guide IA](RELEASE_AUTONOME_HANDOFF.md), [le contrat](../RELEASE_AUTONOME_V6.md) et [les observations datées](../QUALIFICATION_OFFLINE_V6_2026-12-20.md). Les empreintes de SmartDump restent historiques : vérifier les sources du checkout réel.
+<!-- kx-offline-v6:end -->
+
+
 ## Identité et périmètre observés
 
 Constructeur et gestionnaire de capsules Konnaxion, préparation des installations et opérateur d’admission.

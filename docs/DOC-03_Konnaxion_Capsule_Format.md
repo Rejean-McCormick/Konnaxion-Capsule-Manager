@@ -22,6 +22,11 @@ related_docs:
 
 # DOC-03 — Konnaxion Capsule Format
 
+<!-- kx-offline-v6:begin -->
+> **Complément V6 — mode autonome.** Voir [le contrat offline](RELEASE_AUTONOME_V6.md). Les exemples historiques à tags ou registre ne remplacent pas les références immuables qualifiées du mode offline. Les exigences de signature, admission et reprise demeurent obligatoires.
+<!-- kx-offline-v6:end -->
+
+
 ## 1. Purpose
 
 This document defines the canonical file format for a **Konnaxion Capsule**.
