@@ -8,6 +8,11 @@ from __future__ import annotations
 
 import json
 import re
+import os
+import stat
+import hashlib
+import traceback
+from datetime import datetime, timezone, timedelta
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +38,66 @@ def target_name(target):
     return target
 
 
+PERMIT_DIR = Path("/run/konnaxion-recovery-v6101")
+PERMIT_SCHEMA = "kx.recovery-permit.v6101"
+MAX_PERMIT_SECONDS = 3600
+
+
+def permit_subject(source, target, backup_id, capsule, archive_sha, manifest_sha):
+    target_name(target)
+    need(source == "konnaxion-prod" and target != source, "invalid permit source")
+    need(re.fullmatch(r"konnaxion-prod_\d{8}_\d{6}_pre_update", backup_id), "invalid permit backup")
+    need(re.fullmatch(r"konnaxion-v14-release-\d{4}\.\d{2}\.\d{2}-offline-[a-f0-9]{8}", capsule),
+         "invalid permit capsule")
+    need(all(re.fullmatch(r"[a-f0-9]{64}", x) for x in (archive_sha, manifest_sha)), "invalid permit digest")
+    return {"schema": PERMIT_SCHEMA, "purpose": "isolated-recovery-only",
+            "source": source, "target": target, "backup_id": backup_id,
+            "capsule_id": capsule, "archive_sha256": archive_sha, "manifest_sha256": manifest_sha}
+
+
+def validate_permit(doc, subject, *, now=None):
+    now = now or datetime.now(timezone.utc)
+    need(isinstance(doc, dict) and set(doc) == set(subject) | {"issued_at", "expires_at", "nonce"},
+         "invalid recovery permit schema")
+    need(all(doc[k] == v for k, v in subject.items()), "recovery permit subject mismatch")
+    need(isinstance(doc["nonce"], str) and re.fullmatch(r"[a-f0-9]{32}", doc["nonce"]), "invalid permit nonce")
+    start = datetime.fromisoformat(doc["issued_at"])
+    end = datetime.fromisoformat(doc["expires_at"])
+    need(start.tzinfo is not None and end.tzinfo is not None and start <= now < end
+         and timedelta(0) < end-start <= timedelta(seconds=MAX_PERMIT_SECONDS), "recovery permit expired or invalid")
+    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def load_permit(subject):
+    """Read only a root-owned, non-link, bounded grant; no environment override."""
+    import grp
+    gid = grp.getgrnam("kx-agent").gr_gid
+    for directory in (Path("/"), Path("/run"), PERMIT_DIR):
+        info = directory.lstat()
+        need(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+             "untrusted permit directory")
+    info = PERMIT_DIR.lstat()
+    need(info.st_gid == gid and stat.S_IMODE(info.st_mode) == 0o750, "invalid permit directory ownership")
+    fd = os.open(PERMIT_DIR / (target_name(subject["target"]) + ".json"),
+                 os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        need(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == gid
+             and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o640
+             and 0 < info.st_size <= 4096, "untrusted recovery permit")
+        raw = stream.read(4097)
+    need(len(raw) <= 4096, "oversized recovery permit")
+    return validate_permit(json.loads(raw), subject)
+
+
+def failure_detail(exc, phase):
+    # Never return arbitrary exception messages, commands, trace locals or secrets.
+    return {"failure_step": phase, "failure_type": type(exc).__name__,
+            "errno": exc.errno if isinstance(exc, OSError) else None,
+            "trace": [{"module": Path(f.filename).name, "line": f.lineno,
+                       "function": f.name} for f in traceback.extract_tb(exc.__traceback__)][-12:]}
+
+
 @dataclass(frozen=True)
 class Qualification:
     capsule_id: str
@@ -40,6 +105,9 @@ class Qualification:
     manifest_sha256: str
     backup_dir: Path
     images: dict[str, str]
+    target: str
+    backup_id: str
+    permit_digest: str
 
 
 def isolate_compose(compose, target, root, images):
@@ -171,8 +239,12 @@ def authorize(source, target, backup_id, capsule, archive_sha, manifest_sha):
     from hashlib import file_digest
     need(source == "konnaxion-prod", "unexpected source")
     target_name(target)
+    subject = permit_subject(source, target, backup_id, capsule, archive_sha, manifest_sha)
+    permit_digest = load_permit(subject)
     need(not instance_root(target).exists() and not instance_root(target).is_symlink()
-         and not adm.admission_required(target), "target already exists or protected")
+         and adm._existing_image_policy(target) is None, "target already exists or has policy")
+    # Global public mode stays enforced for all normal actions, including this target.
+    # Only this internal restore path consumes the exact, root-issued permit.
     need(adm.admission_required(source), "no protected production policy")
     need(re.fullmatch(r"[a-f0-9]{64}", archive_sha) and re.fullmatch(r"[a-f0-9]{64}", manifest_sha),
          "invalid expected digest")
@@ -188,16 +260,38 @@ def authorize(source, target, backup_id, capsule, archive_sha, manifest_sha):
     need(path.is_file() and not path.is_symlink(), "backup manifest absent or linked")
     with path.open("rb") as stream:
         need(file_digest(stream, "sha256").hexdigest() == manifest_sha, "backup manifest changed")
-    return Qualification(capsule, archive_sha, manifest_sha, root, images)
+    return Qualification(capsule, archive_sha, manifest_sha, root, images, target, backup_id, permit_digest)
+
+
+def check_qualification(context, source, target, backup_id):
+    from kx_agent.security import release_admission as adm
+    need(isinstance(context, Qualification) and context.target == target
+         and context.backup_id == backup_id, "wrong private qualification context")
+    subject = permit_subject(source, target, backup_id, context.capsule_id,
+                             context.archive_sha256, context.manifest_sha256)
+    need(load_permit(subject) == context.permit_digest, "recovery permit changed")
+    need(adm._existing_image_policy(target) is None and adm.admission_required(source),
+         "target/source policy changed")
+    # Do not call admission_required(target): public Agent mode must remain true.
+    with (context.backup_dir / "backup-manifest.json").open("rb") as stream:
+        need(hashlib.file_digest(stream, "sha256").hexdigest() == context.manifest_sha256,
+             "backup manifest changed after authorization")
+
 
 
 def run_drill(source, target, backup_id, capsule, archive_sha, manifest_sha):
     from kx_agent.backups.restore import test_restore_backup
-    context = authorize(source, target, backup_id, capsule, archive_sha, manifest_sha)
+    try:
+        context = authorize(source, target, backup_id, capsule, archive_sha, manifest_sha)
+    except Exception as exc:
+        return {"ok": False, **failure_detail(exc, "authorize")}
     # Private internal extension only. The public production restore API remains denied.
-    out = test_restore_backup(instance_id=source, target_instance_id=target, backup_id=backup_id,
-                              backup_class="pre_update", backup_dir=context.backup_dir,
-                              _qualification=context)
+    try:
+        out = test_restore_backup(instance_id=source, target_instance_id=target, backup_id=backup_id,
+                                  backup_class="pre_update", backup_dir=context.backup_dir,
+                                  _qualification=context)
+    except Exception as exc:
+        return {"ok": False, **failure_detail(exc, "native_restore_preflight")}
     # No raw command output/logs or database contents leave VPS.
     steps = [{"step": str(row.get("step")), "status": str(row.get("status"))}
              for row in out.get("steps", [])]
@@ -210,4 +304,6 @@ def run_drill(source, target, backup_id, capsule, archive_sha, manifest_sha):
             "critical_counts_before": out.get("critical_counts_before"),
             "critical_counts_after": out.get("critical_counts_after"),
             "stopped": out.get("stopped_after_test") is True,
-            "failure_step": None if ok else next(iter(sorted(REQUIRED_STEPS-passed)), "cleanup")}
+            "failure_step": None if ok else out.get("failure_step", "cleanup"),
+            "failure_type": out.get("failure_type"), "errno": out.get("errno"),
+            "trace": out.get("trace", [])}

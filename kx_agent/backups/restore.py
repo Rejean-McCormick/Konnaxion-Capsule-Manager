@@ -1080,7 +1080,7 @@ def test_restore_backup(
     capsule_id = _capsule_id_for_test_restore(preflight.manifest, source_instance_id=source_instance_id)
     qualification = _qualification
     if qualification is not None:
-        from kx_agent.backups.qualification_v610 import Qualification, target_name, need
+        from kx_agent.backups.qualification_v610 import Qualification, target_name, need, check_qualification
         from kx_agent.security import release_admission as adm
         need(isinstance(qualification, Qualification), "invalid private qualification context")
         target_name(test_instance_id)
@@ -1088,7 +1088,7 @@ def test_restore_backup(
              and preflight.artifacts.backup_dir.resolve() == qualification.backup_dir.resolve(),
              "incorrect qualification target/backup")
         # Never authorize a protected target or change the source policy.
-        need(not adm.admission_required(test_instance_id), "target subject requires separate admission")
+        check_qualification(qualification, source_instance_id, test_instance_id, backup_id)
         adm.validate_prepared_resume(source_instance_id, qualification.capsule_id, qualification.archive_sha256)
         need(adm.offline_render_image_map(source_instance_id, qualification.capsule_id) == qualification.images,
              "source image inventory changed")
@@ -1131,6 +1131,7 @@ def test_restore_backup(
         "steps": [],
     }
 
+    phase = "create_target"
     try:
         compose_result = write_runtime_compose(
             ComposeRenderOptions(
@@ -1153,6 +1154,7 @@ def test_restore_backup(
         result["services"] = list(compose_result.services)
         result["steps"].append({"step": "create_target", "status": "PASS"})
 
+        phase = "isolated_gate"
         if qualification is not None:
             from kx_agent.backups.qualification_v610 import isolate_compose, validate_effective, runtime_isolation, snapshot_counts, compare_counts
             from kx_agent.runtime.compose import read_compose_file, atomic_write_text, yaml_dump
@@ -1166,10 +1168,12 @@ def test_restore_backup(
                 raise SecurityGateBlockingError("Qualification lab Security Gate denied before start")
             result["steps"].append({"step": "isolated_gate", "status": "PASS"})
 
+        phase = "start_infrastructure"
         runtime = runtime_for_instance(test_instance_id)
         runtime.validate_available()
         if qualification is not None:
             validate_effective(runtime, test_instance_id, target_root, qualification.images, lab_spec)
+            check_qualification(qualification, source_instance_id, test_instance_id, backup_id)
         infra = runtime.up(
             detach=True,
             services=[DockerService.POSTGRES.value, DockerService.REDIS.value],
@@ -1182,6 +1186,7 @@ def test_restore_backup(
             runtime_isolation(runtime, test_instance_id, lab_spec, qualification.images)
         result["steps"].append({"step": "start_infrastructure", "status": "PASS"})
 
+        phase = "restore_database"
         user_result = runtime.exec(DockerService.POSTGRES.value, ["printenv", "POSTGRES_USER"])
         db_result = runtime.exec(DockerService.POSTGRES.value, ["printenv", "POSTGRES_DB"])
         _raise_command_failure("Read temporary PostgreSQL user", user_result)
@@ -1208,17 +1213,23 @@ def test_restore_backup(
         _raise_command_failure("Temporary PostgreSQL restore", db_restore)
         result["steps"].append({"step": "restore_database", "status": "PASS"})
 
+        phase = "restore_media"
         media_result = _restore_media_archive(preflight.artifacts.media_archive, instance_media_dir(test_instance_id))
         result["media"] = media_result
         result["steps"].append({"step": "restore_media", "status": "PASS", **media_result})
 
+        phase = "critical_data_before"
         if qualification is not None:
             result["critical_counts_before"] = snapshot_counts(runtime, postgres_user, postgres_db)
             result["steps"].append({"step": "critical_data_before", "status": "PASS"})
+        phase = "migrations"
         migration = runtime.migrate_django()
         _raise_command_failure("Temporary Django migrations", migration)
         result["steps"].append({"step": "migrations", "status": "PASS"})
 
+        phase = "health"
+        if qualification is not None:
+            check_qualification(qualification, source_instance_id, test_instance_id, backup_id)
         app_start = runtime.up(
             detach=True,
             no_build=True,
@@ -1256,9 +1267,11 @@ def test_restore_backup(
         }
         result["steps"].append({"step": "health", "status": "PASS"})
 
+        phase = "django_check"
         django_check = runtime.exec(DockerService.DJANGO_API.value, ["python", "manage.py", "check"])
         _raise_command_failure("Temporary Django check", django_check)
         result["steps"].append({"step": "django_check", "status": "PASS"})
+        phase = "critical_data_verified"
         if qualification is not None:
             runtime_isolation(runtime, test_instance_id, lab_spec, qualification.images, complete=True)
             result["critical_counts_after"] = snapshot_counts(runtime, postgres_user, postgres_db)
@@ -1284,6 +1297,7 @@ def test_restore_backup(
             except ValueError:
                 result["worlds_count"] = None
 
+        phase = "security_gate"
         security = (_security_gate_for_test_instance(test_instance_id, capsule_id,
                                                       measured_images=qualification.images.values())
                     if qualification is not None else _security_gate_for_test_instance(test_instance_id, capsule_id))
@@ -1305,6 +1319,9 @@ def test_restore_backup(
         return result
 
     except BaseException as exc:
+        if qualification is not None:
+            from kx_agent.backups.qualification_v610 import failure_detail
+            result.update(failure_detail(exc, phase))
         result["error"] = as_error_payload(exc)
         result["message"] = str(exc)
         return result
