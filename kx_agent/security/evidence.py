@@ -104,7 +104,24 @@ def _firewall_enabled() -> tuple[bool, dict[str, Any]]:
         if cp.returncode == 0:
             active = detector(cp.stdout or '')
             return bool(active), {'backend': name, 'active': bool(active)}
-    return False, {'backend': 'unknown', 'active': False}
+    # The owner-provisioned iptables-nft INPUT guard is measured in BOTH
+    # address families. Neither Docker FORWARD DROP nor a sudo rule is evidence.
+    from kx_agent.security.host_guard_v681 import BINARIES, FILTER, verify_pair
+    outputs = []
+    for binary in BINARIES:
+        try:
+            cp = subprocess.run(
+                ["/usr/bin/sudo", "-n", "--", binary, *FILTER, "-S"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8", errors="replace", timeout=10, check=False,
+                env={**os.environ, "LC_ALL": "C"},
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False, {"backend": "kx-iptables-nft-v681", "active": False}
+        if cp.returncode != 0:
+            return False, {"backend": "kx-iptables-nft-v681", "active": False}
+        outputs.append(cp.stdout)
+    return verify_pair(*outputs)
 
 def _truthy(value: Any) -> bool:
     return str(value or '').strip().lower() in {'1', 'true', 'yes', 'on'}

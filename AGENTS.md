@@ -4,7 +4,9 @@
 
 > **V6.7 — référence historique :** [guide V6.7](docs/GO_LIVE_V67.md). Les jalons, rapports et procédures précédents restent historiques; ne pas les prendre pour une admission de production.
 
-> **V6.8 — référence opératoire actuelle :** [guide V6.8](docs/GO_LIVE_V68.md). Le standard et le renforcé partagent le PEP strict. Pas de preuves synthétiques, ni de migration/restore de production non admis.
+> **V6.8 — référence historique :** [guide V6.8](docs/GO_LIVE_V68.md). Le standard et le renforcé partagent le PEP strict. Pas de preuves synthétiques, ni de migration/restore de production non admis.
+
+> **V6.8.1 — référence opératoire actuelle :** [pare-feu et reprise GO LIVE](docs/GO_LIVE_V681_HOST_FIREWALL.md). Employer le backend mesuré réel, ne jamais simuler une preuve. Maintenir les contrôles PEP et éviter les opérations manuelles redondantes.
 
 # Consignes agents — Konnaxion_Capsule_Manager
 
