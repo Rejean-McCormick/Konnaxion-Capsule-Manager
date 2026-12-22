@@ -42,6 +42,9 @@ from .konnaxion_constants import (
 
 _IDENTIFIER_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,127}$")
 _CAPSULE_ID_RE = re.compile(r"^konnaxion-v14-[a-z0-9_.-]+-\d{4}\.\d{2}\.\d{2}$")
+_OFFLINE_RELEASE_CAPSULE_ID_RE = re.compile(
+    r"^konnaxion-v14-release-\d{4}\.\d{2}\.\d{2}-offline-[0-9a-f]{8}$"
+)
 _CAPSULE_VERSION_RE = re.compile(r"^\d{4}\.\d{2}\.\d{2}-[a-z0-9_.-]+\.\d+$")
 _PARAM_VERSION_RE = re.compile(r"^kx-param-\d{4}\.\d{2}\.\d{2}$")
 
@@ -185,11 +188,14 @@ def validate_capsule_filename(filename: str) -> list[ValidationIssue]:
 def validate_capsule_id(capsule_id: str) -> list[ValidationIssue]:
     """Validate the canonical Konnaxion v14 capsule id pattern."""
 
-    if not _CAPSULE_ID_RE.fullmatch(capsule_id):
+    if not (
+        _CAPSULE_ID_RE.fullmatch(capsule_id)
+        or _OFFLINE_RELEASE_CAPSULE_ID_RE.fullmatch(capsule_id)
+    ):
         return [
             _issue(
                 "invalid_capsule_id",
-                "capsule_id must match konnaxion-v14-<channel>-YYYY.MM.DD.",
+                "capsule_id must match konnaxion-v14-<channel>-YYYY.MM.DD or konnaxion-v14-release-YYYY.MM.DD-offline-<8 lowercase hex>.",
                 "capsule_id",
             )
         ]

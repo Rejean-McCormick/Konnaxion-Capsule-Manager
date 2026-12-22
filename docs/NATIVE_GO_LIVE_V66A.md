@@ -42,3 +42,15 @@ des données initiales pour la mise à jour du VPS existant.** La voie autonome
 native, l'admission Agent-owned et les étapes restantes ci-dessus sont inchangées.
 Relancer exactement les 13 fichiers de tests avec Diag réel, sans échecs ni skip,
 puis publier les deux commits locaux sur main uniquement.
+
+## V6.6C.1 - Identifiants de capsules autonomes
+
+Accepter le format historique ainsi que
+konnaxion-v14-release-YYYY.MM.DD-offline-<8 hex minuscules>.
+
+Conserver la capsule originale signee, son SHA256 et
+les portes cryptographiques et PEP.
+
+Apres actualisation de l Agent, reprendre la verification
+native de la capsule deja transferee. Aucun rebuild,
+retransfert, import premature ou GO LIVE.
