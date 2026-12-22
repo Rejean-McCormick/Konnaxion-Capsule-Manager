@@ -668,7 +668,7 @@ def _render_fallback_page_html(route: str) -> str:
         "<body>"
         "<main>"
         '<header class="brand">'
-        f'<img class="brand-logo" src="{escape(APP_LOGO_SRC)}" alt="{escape(APP_LOGO_ALT)}">'
+        f'<a href="http://127.0.0.1:47653/" target="_blank" rel="noopener noreferrer" aria-label="Open Wormhole" title="Open Wormhole" style="display:inline-flex"><img class="brand-logo" src="{escape(APP_LOGO_SRC)}" alt="{escape(APP_LOGO_ALT)}"></a>'
         f"<h1>{escape(APP_TITLE)}</h1>"
         "</header>"
         f"<nav>{nav}</nav>"
@@ -964,7 +964,7 @@ def _render_fallback_action_result_page(
         "<body>"
         "<main>"
         '<header class="brand">'
-        f'<img class="brand-logo" src="{escape(APP_LOGO_SRC)}" alt="{escape(APP_LOGO_ALT)}">'
+        f'<a href="http://127.0.0.1:47653/" target="_blank" rel="noopener noreferrer" aria-label="Open Wormhole" title="Open Wormhole" style="display:inline-flex"><img class="brand-logo" src="{escape(APP_LOGO_SRC)}" alt="{escape(APP_LOGO_ALT)}"></a>'
         f"<h1>{escape(APP_TITLE)}</h1>"
         "</header>"
         f"<nav>{_fallback_nav_html()}</nav>"
@@ -1129,6 +1129,7 @@ def _render_job_waiting_page(
         ".fill{height:100%;width:2%;background:#2563eb}"
         "a{color:#1f4fd8;text-decoration:none}code{background:#f3f4f6;padding:2px 6px;border-radius:6px}"
         "</style></head><body><main>"
+        '<a href="http://127.0.0.1:47653/" target="_blank" rel="noopener noreferrer" aria-label="Open Wormhole" title="Open Wormhole">kOA</a>'
         f"<h1>{escape(title)}</h1>"
         '<section class="card"><h2>Preparing progress view…</h2>'
         '<div class="bar"><div class="fill"></div></div>'
@@ -1189,6 +1190,7 @@ def _render_build_job_page(job: Mapping[str, Any]) -> HTMLResponse:
         ".failed,.interrupted{background:#fee2e2;color:#991b1b}"
         ".error{border-color:#fecaca}code{background:#f3f4f6;padding:2px 6px;border-radius:6px}"
         "</style></head><body><main>"
+        '<a href="http://127.0.0.1:47653/" target="_blank" rel="noopener noreferrer" aria-label="Open Wormhole" title="Open Wormhole">kOA</a>'
         "<h1>Capsule Build Progress</h1>"
         '<nav><a href="/ui">Dashboard</a><a href="/ui/capsules">Capsules</a>'
         '<a href="/ui/logs">Logs</a></nav>'
@@ -1303,6 +1305,7 @@ def _render_operation_job_page(job: Mapping[str, Any]) -> HTMLResponse:
         ".failed,.interrupted{background:#fee2e2;color:#991b1b}"
         ".error{border-color:#fecaca}code{background:#f3f4f6;padding:2px 6px;border-radius:6px}"
         "</style></head><body><main>"
+        '<a href="http://127.0.0.1:47653/" target="_blank" rel="noopener noreferrer" aria-label="Open Wormhole" title="Open Wormhole">kOA</a>'
         + f"<h1>{escape(label)} Progress</h1>"
         + '<nav><a href="/ui">Dashboard</a><a href="/ui/deploy">Deploy</a><a href="/ui/logs">Logs</a></nav>'
         + '<section class="card"><span class="badge '

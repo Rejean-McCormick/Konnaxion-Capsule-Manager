@@ -636,6 +636,7 @@ def main() -> None:
 
     _ensure_state(st)
 
+    st.markdown('<a href="http://127.0.0.1:47653/" target="_blank" rel="noopener noreferrer" aria-label="Open Wormhole" title="Open Wormhole">kOA</a>', unsafe_allow_html=True)
     st.title("Konnaxion Capsule Manager")
     st.caption("Optional Streamlit prototype. Production GUI lives at `/ui`.")
 

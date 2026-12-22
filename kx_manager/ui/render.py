@@ -326,7 +326,7 @@ def render_header(title: str, subtitle: str = "") -> str:
     return safe_html(
         '<header class="kx-header">'
         '<div class="kx-brand">'
-        f'<img class="kx-logo" src="{attr(APP_LOGO_SRC)}" alt="{attr(APP_LOGO_ALT)}">'
+        f'<a href="http://127.0.0.1:47653/" target="_blank" rel="noopener noreferrer" aria-label="Open Wormhole" title="Open Wormhole" style="display:inline-flex"><img class="kx-logo" src="{attr(APP_LOGO_SRC)}" alt="{attr(APP_LOGO_ALT)}"></a>'
         '<div class="kx-brand-copy">'
         f'<h1 class="kx-title">{h(title)}</h1>'
         f"{subtitle_html}"
