@@ -114,7 +114,10 @@ def _policy(instance_id: str) -> dict[str, Any]:
         _deny("Agent-owned admission policy or instance binding is invalid")
     if not str(doc.get("policy_version") or "").strip():
         _deny("expected release policy version missing")
-    from kx_agent.security.policy_v69 import validate_policy_profile
+    from kx_agent.security.policy_v69 import DEVELOPMENT, validate_policy_profile
+    if doc.get("policy_version") == DEVELOPMENT and os.name != "nt":
+        if any(p.stat().st_uid != 0 for p in (path.parent, path)):
+            _deny("development approval requires root-owned policy and directory")
     try:
         validate_policy_profile(doc)
     except ValueError as exc:
@@ -527,6 +530,11 @@ def check_activation(instance_id: str, runtime: Any, *, reinforced: bool = False
     measured_digest = _hash_json(measured_identity)
     if measured_digest != release_set.get("release_set_digest"):
         _deny("measured ReleaseSet digest differs from signed release")
+    from kx_agent.security.policy_v69 import validate_development_subject
+    try:
+        validate_development_subject(policy, measured_digest)
+    except ValueError as exc:
+        _deny(str(exc))
     keys = policy.get("trusted_public_keys")
     if not isinstance(keys, list) or not keys:
         _deny("no Agent-trusted release authority keys configured")
