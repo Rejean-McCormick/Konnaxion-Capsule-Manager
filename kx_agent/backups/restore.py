@@ -965,7 +965,7 @@ def _restore_media_archive(archive_path: Path, target_media_dir: Path) -> dict[s
     return {"files": extracted_files, "bytes": extracted_bytes}
 
 
-def _security_gate_for_test_instance(instance_id: str, capsule_id: str) -> dict[str, Any]:
+def _security_gate_for_test_instance(instance_id: str, capsule_id: str, *, measured_images=None) -> dict[str, Any]:
     """Run the canonical Security Gate against the isolated restored instance."""
 
     from kx_agent.runtime.compose import read_compose_file, security_context_inputs
@@ -1003,7 +1003,7 @@ def _security_gate_for_test_instance(instance_id: str, capsule_id: str) -> dict[
         admin_surface_private=evidence.admin_surface_private,
         postgres_public=evidence.postgres_public,
         redis_public=evidence.redis_public,
-        allowed_images=evidence.allowed_images,
+        allowed_images=evidence.allowed_images if measured_images is None else measured_images,
     )
     report = run_security_gate(context)
     payload = report.to_dict() if hasattr(report, "to_dict") else dict(report)
@@ -1021,6 +1021,7 @@ def test_restore_backup(
     backup_dir: str | Path | None = None,
     dry_run: bool = False,
     stop_after_test: bool = True,
+    _qualification: Any = None,
     **_: Any,
 ) -> dict[str, Any]:
     """Restore a verified backup into a fresh, non-public temporary instance.
@@ -1077,6 +1078,21 @@ def test_restore_backup(
     )
     preflight = RestoreRunner(preflight_ops).preflight(plan)
     capsule_id = _capsule_id_for_test_restore(preflight.manifest, source_instance_id=source_instance_id)
+    qualification = _qualification
+    if qualification is not None:
+        from kx_agent.backups.qualification_v610 import Qualification, target_name, need
+        from kx_agent.security import release_admission as adm
+        need(isinstance(qualification, Qualification), "invalid private qualification context")
+        target_name(test_instance_id)
+        need(stop_after_test and not dry_run and source_instance_id == "konnaxion-prod"
+             and preflight.artifacts.backup_dir.resolve() == qualification.backup_dir.resolve(),
+             "incorrect qualification target/backup")
+        # Never authorize a protected target or change the source policy.
+        need(not adm.admission_required(test_instance_id), "target subject requires separate admission")
+        adm.validate_prepared_resume(source_instance_id, qualification.capsule_id, qualification.archive_sha256)
+        need(adm.offline_render_image_map(source_instance_id, qualification.capsule_id) == qualification.images,
+             "source image inventory changed")
+        capsule_id = qualification.capsule_id
 
     if dry_run:
         return {
@@ -1128,6 +1144,8 @@ def test_restore_backup(
                 bind_https=False,
                 ensure_env_files=True,
                 overwrite_env_files=False,
+                image_map=qualification.images if qualification else None,
+                traefik_acme_enabled=False if qualification else None,
             )
         )
         created = True
@@ -1135,8 +1153,23 @@ def test_restore_backup(
         result["services"] = list(compose_result.services)
         result["steps"].append({"step": "create_target", "status": "PASS"})
 
+        if qualification is not None:
+            from kx_agent.backups.qualification_v610 import isolate_compose, validate_effective, runtime_isolation, snapshot_counts, compare_counts
+            from kx_agent.runtime.compose import read_compose_file, atomic_write_text, yaml_dump
+            # Seal the generated project before Docker is called, including the public bridge.
+            lab_spec = isolate_compose(read_compose_file(compose_result.compose_file), test_instance_id,
+                                       target_root, qualification.images)
+            atomic_write_text(compose_result.compose_file, yaml_dump(lab_spec))
+            lab_gate = _security_gate_for_test_instance(test_instance_id, capsule_id,
+                                                       measured_images=qualification.images.values())
+            if not lab_gate.get("passed"):
+                raise SecurityGateBlockingError("Qualification lab Security Gate denied before start")
+            result["steps"].append({"step": "isolated_gate", "status": "PASS"})
+
         runtime = runtime_for_instance(test_instance_id)
         runtime.validate_available()
+        if qualification is not None:
+            validate_effective(runtime, test_instance_id, target_root, qualification.images, lab_spec)
         infra = runtime.up(
             detach=True,
             services=[DockerService.POSTGRES.value, DockerService.REDIS.value],
@@ -1145,6 +1178,8 @@ def test_restore_backup(
             wait=True,
         )
         _raise_command_failure("Temporary database/cache start", infra)
+        if qualification is not None:
+            runtime_isolation(runtime, test_instance_id, lab_spec, qualification.images)
         result["steps"].append({"step": "start_infrastructure", "status": "PASS"})
 
         user_result = runtime.exec(DockerService.POSTGRES.value, ["printenv", "POSTGRES_USER"])
@@ -1177,6 +1212,9 @@ def test_restore_backup(
         result["media"] = media_result
         result["steps"].append({"step": "restore_media", "status": "PASS", **media_result})
 
+        if qualification is not None:
+            result["critical_counts_before"] = snapshot_counts(runtime, postgres_user, postgres_db)
+            result["steps"].append({"step": "critical_data_before", "status": "PASS"})
         migration = runtime.migrate_django()
         _raise_command_failure("Temporary Django migrations", migration)
         result["steps"].append({"step": "migrations", "status": "PASS"})
@@ -1221,6 +1259,11 @@ def test_restore_backup(
         django_check = runtime.exec(DockerService.DJANGO_API.value, ["python", "manage.py", "check"])
         _raise_command_failure("Temporary Django check", django_check)
         result["steps"].append({"step": "django_check", "status": "PASS"})
+        if qualification is not None:
+            runtime_isolation(runtime, test_instance_id, lab_spec, qualification.images, complete=True)
+            result["critical_counts_after"] = snapshot_counts(runtime, postgres_user, postgres_db)
+            compare_counts(result["critical_counts_before"], result["critical_counts_after"])
+            result["steps"].append({"step": "critical_data_verified", "status": "PASS"})
 
         worlds_probe = runtime.exec(
             DockerService.POSTGRES.value,
@@ -1241,7 +1284,9 @@ def test_restore_backup(
             except ValueError:
                 result["worlds_count"] = None
 
-        security = _security_gate_for_test_instance(test_instance_id, capsule_id)
+        security = (_security_gate_for_test_instance(test_instance_id, capsule_id,
+                                                      measured_images=qualification.images.values())
+                    if qualification is not None else _security_gate_for_test_instance(test_instance_id, capsule_id))
         result["security_gate"] = security
         if not bool(security.get("passed", False)):
             raise SecurityGateBlockingError(
@@ -1266,7 +1311,7 @@ def test_restore_backup(
     finally:
         if runtime is not None and created and stop_after_test:
             try:
-                stopped = runtime.down(remove_orphans=True, volumes=False)
+                stopped = runtime.down(remove_orphans=True, volumes=qualification is not None)
                 result["stopped_after_test"] = bool(stopped.ok)
                 result["stop_result"] = _command_payload(stopped)
             except Exception as cleanup_exc:

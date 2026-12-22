@@ -1,3 +1,5 @@
+> **V6.10 — référence opératoire actuelle :** [reprise, récupération réelle et qualification](docs/GO_LIVE_V610.md). Réutiliser le job préparé, la capsule et ses reçus ; ne jamais reconstruire ou contourner le PEP pour obtenir un PASS. Sauvegarde chiffrée hors VPS et exercice isolé réels ; signatures SEC uniquement après revue propriétaire documentée. Pas de branche secondaire.
+
 <!-- koa-multilingual-v6-20261129:begin -->
 > **Référence de développement multilingue :** [Architecture multilingue du dépôt](docs/MULTILINGUE_ARCHITECTURE.md). Elle décrit le fonctionnement cible achevé et prévaut sur les anciennes orientations linguistiques. Les [adaptations et vérifications du code](docs/CODE_A_METTRE_A_JOUR_MULTILINGUE.md) sont suivies séparément. Les états de version, preuves historiques, verrous et contrats d’exécution propriétaires restent inchangés.
 <!-- koa-multilingual-v6-20261129:end -->
@@ -8,7 +10,7 @@
 
 > **V6.8.1 — référence historique du pare-feu :** [pare-feu et reprise GO LIVE](docs/GO_LIVE_V681_HOST_FIREWALL.md). Employer le backend mesuré réel, ne jamais simuler une preuve. Maintenir les contrôles PEP et éviter les opérations manuelles redondantes.
 
-> **V6.9 — référence opératoire actuelle :** [GO LIVE autonome et qualification versionnée](docs/GO_LIVE_V69.md). Reprendre les jobs existants, standard Compose ou renforcé selon la politique propriétaire; audits différés explicitement non qualifiés. Aucune preuve inventée, aucun contournement du PEP, aucune branche secondaire.
+> **V6.9 — référence historique du scope :** [GO LIVE autonome et qualification versionnée](docs/GO_LIVE_V69.md). Reprendre les jobs existants, standard Compose ou renforcé selon la politique propriétaire; audits différés explicitement non qualifiés. Aucune preuve inventée, aucun contournement du PEP, aucune branche secondaire.
 
 # Consignes agents — Konnaxion_Capsule_Manager
 
