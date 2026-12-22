@@ -114,6 +114,11 @@ def _policy(instance_id: str) -> dict[str, Any]:
         _deny("Agent-owned admission policy or instance binding is invalid")
     if not str(doc.get("policy_version") or "").strip():
         _deny("expected release policy version missing")
+    from kx_agent.security.policy_v69 import validate_policy_profile
+    try:
+        validate_policy_profile(doc)
+    except ValueError as exc:
+        _deny(str(exc))
     return doc
 
 
