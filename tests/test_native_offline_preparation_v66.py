@@ -113,7 +113,8 @@ def test_native_prepare_request_forbids_start_and_copy(tmp_path):
 
 
 def test_native_prepare_job_never_refreshes_or_publishes(tmp_path, monkeypatch):
-    from kx_manager.services import operation_jobs as jobs, release, deploy
+    from kx_manager.services import operation_jobs as jobs, release, deploy, release_v67
+    monkeypatch.setattr(release_v67, "check_control_plane", lambda *a: {"image_reference_mode": "capsule-image-id-v1", "capsule_id": "candidate"})
     from kx_manager.ui import agent_execution_client as execution
     capsule = tmp_path / 'candidate.kxcap'; capsule.write_bytes(b'candidate')
     digest = hashlib.sha256(capsule.read_bytes()).hexdigest()

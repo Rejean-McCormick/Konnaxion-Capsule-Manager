@@ -1,3 +1,5 @@
+> **V6.7 — référence opératoire actuelle :** [guide V6.7](../GO_LIVE_V67.md). Les jalons, rapports et procédures précédents restent historiques; ne pas les prendre pour une admission de production.
+
 
 # Reprise IA — capsules autonomes et GO LIVE
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -160,8 +161,11 @@ def prepare_signed_release(payload: Mapping[str, Any]) -> dict[str, Any]:
     source_dir = _path_text(data.get("source_dir"), DEFAULT_SOURCE_DIR)
     output_dir = _path_text(data.get("capsule_output_dir"), DEFAULT_CAPSULE_OUTPUT_DIR)
 
-    capsule_id = make_default_capsule_id(channel=RELEASE_CHANNEL)
-    capsule_version = make_default_capsule_version(channel=RELEASE_CHANNEL)
+    # Each release is immutable, including multiple builds on the same day.
+    # The existing V6.6C.1 shared validator accepts this offline format.
+    revision = uuid.uuid4().hex[:8]
+    capsule_id = make_default_capsule_id(channel=RELEASE_CHANNEL) + "-offline-" + revision
+    capsule_version = make_default_capsule_version(channel=RELEASE_CHANNEL, revision=int(revision, 16) + 1)
     capsule_file = output_dir / f"{capsule_id}.kxcap"
 
     request = builder.BuildCapsuleRequest(
@@ -181,15 +185,13 @@ def prepare_signed_release(payload: Mapping[str, Any]) -> dict[str, Any]:
         detail = built.command.stderr or built.command.stdout or built.command.message
         raise RuntimeError(f"Production capsule build failed: {detail}")
 
-    verified = builder.verify_capsule(
-        builder.VerifyCapsuleRequest(
-            capsule_file=built.capsule_file,
-            public_key_file=keys["public_key_file"],
-        )
-    )
-    if not verified.ok:
-        detail = verified.command.stderr or verified.command.stdout or verified.command.message
-        raise RuntimeError(f"Production capsule verification failed: {detail}")
+    verified = prepare_existing_signed_release({
+        **data,
+        "capsule_file": str(built.capsule_file),
+        "release_candidate_sha256": _candidate_sha256(Path(built.capsule_file)),
+    })
+    if verified["capsule_id"] != capsule_id or verified["capsule_version"] != capsule_version:
+        raise RuntimeError("Built capsule identity differs from requested release")
 
     return {
         "capsule_id": capsule_id,
@@ -201,8 +203,9 @@ def prepare_signed_release(payload: Mapping[str, Any]) -> dict[str, Any]:
         "public_key_fingerprint": keys["public_key_fingerprint"],
         "public_key_file_sha256": keys["public_key_file_sha256"],
         "signing_keys_created": bool(keys["created"]),
+        "capsule_sha256": verified["capsule_sha256"],
         "build": built.to_dict(),
-        "verify": verified.to_dict(),
+        "verify": verified["verify"],
     }
 
 

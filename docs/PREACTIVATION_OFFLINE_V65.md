@@ -1,3 +1,5 @@
+> **V6.7 — référence opératoire actuelle :** [guide V6.7](GO_LIVE_V67.md). Les jalons, rapports et procédures précédents restent historiques; ne pas les prendre pour une admission de production.
+
 # V6.5.1 — Evidence de preactivation autonome (contrat)
 
 Statut au 21 decembre 2026 : V6.5.1 integree dans main et V6.5.5 qualifiee en laboratoire. Aucune autorisation de production ; voir V6.6A pour la reprise native. Le texte initial ci-dessous reste historique.

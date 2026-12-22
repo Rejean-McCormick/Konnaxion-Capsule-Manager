@@ -91,9 +91,9 @@ def render(context: Mapping[str, Any]) -> str:
         "GO LIVE",
         (
             "<p><strong>One click production release.</strong> Uses the configured Droplet target "
-            "to generate/validate release signing keys, build and verify a signed capsule, refresh "
-            "the private Agent trust/runtime, back up an existing instance, deploy through the "
-            "Security Gate, start Konnaxion, and verify final health/HTTPS.</p>"
+            "to build or select a signed capsule, reuse the compatible private Agent, "
+            "take one verified backup through the Agent, enforce admission, and check final health. "
+            "Agent maintenance and trust rotation are separate operations.</p>"
             f"<p>Target: <code>{h(go_live_payload['droplet_host'])}</code> · "
             f"Domain: <code>{h(go_live_payload['domain'])}</code> · "
             f"Instance: <code>{h(go_live_payload['instance_id'])}</code></p>"
@@ -112,6 +112,7 @@ def render(context: Mapping[str, Any]) -> str:
                     payload=go_live_payload,
                     variant="danger",
                     disabled=not go_live_enabled,
+                    reinforced_option=True,
                 )
             ]
         ),

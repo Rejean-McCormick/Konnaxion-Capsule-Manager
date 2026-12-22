@@ -622,6 +622,7 @@ def handle_capsule_import(request: ActionRequest) -> ActionResult:
         overwrite=_bool_param(params.get("overwrite"), default=True),
         prepare_extract_dir=True,
         capsule_id=_optional_text(params, "capsule_id"),
+        expected_sha256=_optional_text(params, "expected_sha256"),
     )
 
     result = import_capsule(Path(capsule_path), options)
@@ -1296,6 +1297,14 @@ def handle_instance_start(request: ActionRequest) -> ActionResult:
             {"instance_id": instance_id, "reason": "security_gate_bypass_rejected"},
         )
 
+    # A resume is not a new update. Confirm the exact prepared artifact and
+    # Compose before *any* container or migration operation.
+    resume_release = _bool_param(params.get("release_resume"), default=False)
+    if resume_release:
+        from kx_agent.security.release_admission import validate_prepared_resume
+        validate_prepared_resume(instance_id, _require_text(params, "capsule_id"),
+                                 _require_text(params, "release_candidate_sha256"))
+
     security_request = ActionRequest(
         action=AgentActionName.SECURITY_CHECK.value,
         params={
@@ -1322,16 +1331,23 @@ def handle_instance_start(request: ActionRequest) -> ActionResult:
             {"instance_id": instance_id, "security": dict(security_result.data)},
         )
 
+    from kx_agent.security.release_admission import reinforced_required
+    reinforced = reinforced_required(instance_id, _bool_param(params.get("reinforced_checks"), default=False))
+    if reinforced and security_status != "PASS":
+        raise SecurityGateBlockingError("Reinforced checks require a clean PASS from the native Security Gate.")
+
     from kx_agent.runtime.docker import runtime_for_instance
 
     runtime = runtime_for_instance(instance_id)
     runtime.validate_available()
 
-    image_load = _load_capsule_image_archives_for_instance(
-        runtime,
-        instance_id=instance_id,
-        params=params,
-    )
+    if resume_release:
+        from kx_agent.security.release_admission import reuse_prepared_images
+        image_load = reuse_prepared_images(instance_id, _require_text(params, "capsule_id"), runtime)
+    else:
+        image_load = _load_capsule_image_archives_for_instance(
+            runtime, instance_id=instance_id, params=params,
+        )
 
     if not bool(image_load.get("ok", True)):
         return ActionResult(
@@ -1355,8 +1371,9 @@ def handle_instance_start(request: ActionRequest) -> ActionResult:
     from kx_agent.security.release_admission import (
         enforce_for_start, verify_offline_loaded_capsule,
     )
-    verify_offline_loaded_capsule(instance_id, image_load)
-    admission = enforce_for_start(instance_id, runtime)
+    if not resume_release:
+        verify_offline_loaded_capsule(instance_id, image_load)
+    admission = enforce_for_start(instance_id, runtime, reinforced=True) if reinforced else enforce_for_start(instance_id, runtime)
 
     recreate_after_image_load = _bool_param(
         params.get("force_recreate_after_image_load"),

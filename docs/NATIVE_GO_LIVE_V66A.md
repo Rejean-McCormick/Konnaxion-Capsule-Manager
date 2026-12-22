@@ -1,3 +1,5 @@
+> **V6.7 — référence opératoire actuelle :** [guide V6.7](GO_LIVE_V67.md). Les jalons, rapports et procédures précédents restent historiques; ne pas les prendre pour une admission de production.
+
 # GO LIVE autonome V6.6A — continuité du workflow propriétaire
 
 Date : 21 décembre 2026. Base Manager : `cd52ca80180afc7006be4a39dc5d75c72919d4e0`. Base Diag observée : `b28391c76be433bef0f40c0a52b5bacc894c7d39`. Branche unique : main. Cette livraison est une intégration **locale à tester**, pas une intervention sur le VPS ni une autorisation de release.

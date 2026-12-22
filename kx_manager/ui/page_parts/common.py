@@ -417,6 +417,7 @@ def button_form(
     payload: Mapping[str, Any] | None = None,
     variant: str = "secondary",
     disabled: bool = False,
+    reinforced_option: bool = False,
 ) -> str:
     """Render a compact one-button POST action form."""
 
@@ -446,7 +447,8 @@ def button_form(
         f'<form method="post" action="{safe_href(action_path(value))}" '
         'style="display:inline">'
         f"{hidden_html}"
-        f'<button class="{button_class}" type="submit"{disabled_attr}>'
+        + ('<label style="display:block;margin:.5rem 0"><input type="checkbox" name="reinforced_checks" value="true"> Reinforced checks (all runtime Gate checks PASS; fresh full Diag proof)</label>' if reinforced_option else "")
+        + f'<button class="{button_class}" type="submit"{disabled_attr}>'
         f"{h(label_text or action_label(value))}"
         "</button>"
         "</form>"

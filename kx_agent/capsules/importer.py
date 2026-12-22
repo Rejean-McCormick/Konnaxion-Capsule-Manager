@@ -95,6 +95,7 @@ class CapsuleImportOptions:
     overwrite: bool = False
     prepare_extract_dir: bool = True
     capsule_id: str | None = None
+    expected_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -210,7 +211,14 @@ def atomic_copy_file(source: Path, destination: Path, *, overwrite: bool = False
             tmp_handle.flush()
             os.fsync(tmp_handle.fileno())
 
-        os.replace(tmp_path, destination)
+        if overwrite:
+            os.replace(tmp_path, destination)
+        else:
+            try:
+                os.link(tmp_path, destination)
+            except FileExistsError as exc:
+                raise CapsuleAlreadyExistsError("Capsule appeared during immutable import") from exc
+            tmp_path.unlink()
         return destination
     except Exception:
         try:
@@ -274,7 +282,7 @@ def _verification_passed(report: Mapping[str, Any]) -> bool:
     return False
 
 
-def run_capsule_verifier(capsule_path: Path) -> tuple[bool, Mapping[str, Any]]:
+def run_capsule_verifier(capsule_path: Path, *, pinned: bool = False) -> tuple[bool, Mapping[str, Any]]:
     """
     Run the capsule verifier.
 
@@ -290,7 +298,14 @@ def run_capsule_verifier(capsule_path: Path) -> tuple[bool, Mapping[str, Any]]:
             "is not available yet"
         ) from exc
 
-    report = verify_capsule(capsule_path)
+    if pinned:
+        from .verifier import CapsuleVerificationOptions
+        from kx_agent.security.evidence import _public_key_file
+        report = verify_capsule(capsule_path, options=CapsuleVerificationOptions(
+            require_signature=True, require_cryptographic_signature=True,
+            trusted_public_key_file=_public_key_file()))
+    else:
+        report = verify_capsule(capsule_path)
     normalized = _verification_report_to_mapping(report)
     return _verification_passed(normalized), normalized
 
@@ -416,10 +431,29 @@ def import_capsule(
     canonical_filename = normalize_capsule_filename(capsule_id)
     target = capsule_file(canonical_filename)
 
-    copied_path = atomic_copy_file(source, target, overwrite=options.overwrite)
+    pinned = options.expected_sha256
+    reused = False
+    if pinned is not None:
+        import re
+        if (not re.fullmatch(r"[0-9a-f]{64}", pinned) or not options.verify or options.overwrite
+                or Path(source_path).is_symlink() or Path(target).is_symlink()):
+            raise CapsuleImportError("Pinned import requires a regular verified capsule and no overwrite")
+        if sha256_file(source) != pinned:
+            raise CapsuleImportError("Pinned capsule SHA-256 mismatch")
+        if Path(target).exists():
+            if not Path(target).is_file() or sha256_file(target) != pinned:
+                raise CapsuleAlreadyExistsError("Existing capsule has a different identity")
+            copied_path = Path(target)
+            reused = True
+        else:
+            copied_path = atomic_copy_file(source, target, overwrite=False)
+    else:
+        copied_path = atomic_copy_file(source, target, overwrite=options.overwrite)
 
     try:
         file_hash = sha256_file(copied_path)
+        if pinned is not None and file_hash != pinned:
+            raise CapsuleImportError("Pinned capsule changed during import")
         size_bytes = copied_path.stat().st_size
 
         verified = False
@@ -428,9 +462,10 @@ def import_capsule(
         warnings: list[str] = []
 
         if options.verify:
-            verified, verification_report = run_capsule_verifier(copied_path)
+            verified, verification_report = (run_capsule_verifier(copied_path, pinned=True)
+                                             if pinned else run_capsule_verifier(copied_path))
             if not verified:
-                if not options.overwrite:
+                if not options.overwrite and not reused:
                     copied_path.unlink(missing_ok=True)
                 blocking_issues = list(verification_report.get("errors") or [])
                 issue_summary = "; ".join(
@@ -498,7 +533,7 @@ def import_capsule(
         )
 
     except Exception:
-        if not options.overwrite:
+        if not options.overwrite and not reused:
             copied_path.unlink(missing_ok=True)
 
         raise

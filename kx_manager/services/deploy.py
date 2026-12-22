@@ -184,6 +184,10 @@ class DropletDeployRequest(BaseDeployRequest):
     copy_capsule: bool = True
     release_prepare_only: bool = False
     release_candidate_sha256: str | None = None
+    release_managed: bool = False
+    release_prepare_transfer: bool = False
+    reinforced_checks: bool = False
+    release_resume: bool = False
 
 
 def deploy_local(request: LocalDeployRequest) -> DeployResult:
@@ -302,7 +306,7 @@ def deploy_droplet(request: DropletDeployRequest) -> DeployResult:
         _report_progress(request, "contract", 61, "Checking remote Agent deployment contract.")
         _require_current_droplet_agent_import_contract(request, result)
 
-        if request.release_prepare_only:
+        if request.release_prepare_only and not request.release_prepare_transfer:
             _report_progress(request, "import", 68, "Using previously verified and imported candidate.")
         else:
             _report_progress(request, "import", 68, "Importing capsule on Droplet.")
@@ -806,7 +810,11 @@ def _import_capsule(
         "remote": remote,
     }
 
-    if remote:
+    if remote and getattr(request, "release_managed", False):
+        payload["verify"] = True
+        payload["overwrite"] = False
+        payload["expected_sha256"] = request.release_candidate_sha256
+    elif remote:
         # The Manager already verified the local .kxcap before copying it.
         # Remote import should import the copied file, not fail on a second
         # stricter demo/default metadata verification pass.
@@ -875,19 +883,21 @@ def _create_or_update_instance(
             planned_message="Instance update preparation planned.",
             success_message="Instance update prepared; start and qualification pending.",
         )
-        if getattr(request, "release_prepare_only", False) and not request.plan_only:
+        if (getattr(request, "release_prepare_only", False) or getattr(request, "release_managed", False)) and not request.plan_only:
             raw = _object_to_data(response)
             body = raw.get("data") or raw
             evidence = body.get("offline_preparation")
             backup = body.get("pre_update_backup")
-            if (not isinstance(backup, Mapping) or backup.get("verified") is not True
-                    or not isinstance(evidence, Mapping) or evidence.get("capsule_id") != request.capsule_id
-                    or evidence.get("capsule_sha256") != request.release_candidate_sha256
-                    or evidence.get("activated") is not False or evidence.get("admitted") is not False
-                    or not evidence.get("image_ids")):
-                raise DeployExecutionError("Agent did not return measured offline preparation receipt")
-            result.data["offline_preparation"] = dict(evidence)
+            if not isinstance(backup, Mapping) or backup.get("verified") is not True:
+                raise DeployExecutionError("Agent did not return verified pre-update backup receipt")
             result.data["pre_update_backup"] = dict(backup)
+            if getattr(request, "release_prepare_only", False):
+                if (not isinstance(evidence, Mapping) or evidence.get("capsule_id") != request.capsule_id
+                        or evidence.get("capsule_sha256") != request.release_candidate_sha256
+                        or evidence.get("activated") is not False or evidence.get("admitted") is not False
+                        or not evidence.get("image_ids")):
+                    raise DeployExecutionError("Agent did not return measured offline preparation receipt")
+                result.data["offline_preparation"] = dict(evidence)
         return
 
     _call_backend_step(
@@ -1003,6 +1013,12 @@ def _start_instance(
         **_active_capsule_payload(request, result, remote=remote),
     }
 
+    if getattr(request, "release_managed", False):
+        payload["reinforced_checks"] = request.reinforced_checks
+        if request.release_resume:
+            payload["release_resume"] = True
+            payload["release_candidate_sha256"] = request.release_candidate_sha256
+            payload["repair_fresh_schema_drift"] = False
     _call_backend_step(
         request,
         result,
@@ -1046,6 +1062,8 @@ def _copy_capsule_to_droplet(
         "capsule_version": request.capsule_version,
     }
 
+    if request.release_managed:
+        payload["expected_sha256"] = request.release_candidate_sha256
     _call_backend_step(
         request,
         result,
@@ -1400,7 +1418,7 @@ def _validate_local_target_request(request: BaseDeployRequest) -> None:
 def _validate_droplet_request(request: DropletDeployRequest) -> None:
     _validate_common_request(request)
     _validate_droplet_connection_fields(request)
-    if request.release_prepare_only and (request.start or request.copy_capsule or request.build or request.plan_only
+    if request.release_prepare_only and (request.start or (request.copy_capsule and not (request.release_managed and request.release_prepare_transfer)) or request.build or request.plan_only
             or not request.verify or not request.run_security_gate or not request.update_existing
             or not fullmatch(r"[a-f0-9]{64}", request.release_candidate_sha256 or "")):
         raise DeployValidationError("Offline preparation requires an existing imported candidate, no copy/build/start, and all checks")

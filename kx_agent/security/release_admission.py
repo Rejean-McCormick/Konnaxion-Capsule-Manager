@@ -501,7 +501,7 @@ def _measure_identity(root: Path, policy: dict[str, Any], release_set: dict[str,
     }
 
 
-def check_activation(instance_id: str, runtime: Any) -> dict[str, Any]:
+def check_activation(instance_id: str, runtime: Any, *, reinforced: bool = False) -> dict[str, Any]:
     """Measure and verify the exact VPS release; raises on every uncertainty.
 
     Called after image loading and before down/migrations/up. Nothing from an
@@ -548,6 +548,14 @@ def check_activation(instance_id: str, runtime: Any) -> dict[str, Any]:
         _deny("KonnaxionDiag strict verification failed unexpectedly")
     if not passed:
         _deny("KonnaxionDiag denied the measured release")
+    if reinforced or policy.get("require_reinforced_checks") is True:
+        try:
+            from assurance.reinforced import verify_reinforced_authorization
+            fresh, reason = verify_reinforced_authorization(verdict)
+        except Exception:
+            _deny("reinforced qualification verifier unavailable")
+        if not fresh:
+            _deny(reason)
     return {"admitted": True, "release_set_digest": measured_digest,
             "policy_version": policy["policy_version"], "image_count": len(measured_identity["image_digests"])}
 
@@ -574,7 +582,89 @@ def admission_required(instance_id: str) -> bool:
             str(env.get("KX_PUBLIC_MODE_ENABLED") or "").strip().lower() in {"true", "1"})
 
 
-def enforce_for_start(instance_id: str, runtime: Any) -> dict[str, Any] | None:
+def reinforced_required(instance_id: str, requested: bool) -> bool:
+    """An operator may strengthen, but never weaken the Agent policy."""
+    policy = _existing_image_policy(instance_id)
+    if policy is not None and policy.get("require_reinforced_checks", False) not in (True, False):
+        _deny("invalid reinforced-checks policy")
+    return requested or bool(policy and policy.get("require_reinforced_checks") is True)
+
+
+def validate_prepared_resume(instance_id: str, capsule_id: str, archive_sha256: str) -> None:
+    """Check prepared archive and effective candidate before re-entering start."""
+    from kx_shared.paths import capsule_file, instance_compose_file
+    from kx_agent.runtime.compose import read_compose_file
+    if not re.fullmatch(r"[0-9a-f]{64}", archive_sha256):
+        _deny("resume requires exact archive SHA-256")
+    policy = _policy(instance_id)
+    if policy.get("image_reference_mode") != "capsule-image-id-v1" or policy.get("capsule_id") != capsule_id:
+        _deny("resume candidate differs from provisioned offline policy")
+    archive = Path(capsule_file(capsule_id))
+    if archive.is_symlink() or not archive.is_file() or _hash_file(archive) != "sha256:" + archive_sha256:
+        _deny("resume archive missing or changed")
+    compose = read_compose_file(Path(instance_compose_file(instance_id)))
+    if (compose.get("x-konnaxion") or {}).get("capsule_id") != capsule_id:
+        _deny("resume does not match prepared Compose")
+    if not offline_render_image_map(instance_id, capsule_id):
+        _deny("resume candidate inventory missing")
+
+
+def reuse_prepared_images(instance_id: str, capsule_id: str, runtime: Any) -> dict[str, Any]:
+    """Re-use exact immutable loaded IDs; final PEP still independently measures them."""
+    expected = offline_render_image_map(instance_id, capsule_id)
+    if not expected:
+        _deny("resume requires a protected offline image inventory")
+    for image in set(expected.values()):
+        try:
+            info = runtime.image_inspect(image)
+        except Exception:
+            _deny("prepared image no longer loaded; re-prepare explicitly")
+        if info.image_id != image:
+            _deny("prepared image identity differs")
+    return {"ok": True, "capsule_id": capsule_id, "loaded_count": 0,
+            "verified_image_count": len(expected), "reused": True, "skipped": False}
+
+
+def running_release(instance_id: str, capsule_id: str, runtime: Any) -> dict[str, Any]:
+    """Confirm each running service's actual container image matches the offline policy."""
+    expected = offline_render_image_map(instance_id, capsule_id)
+    if not expected:
+        _deny("running release identity requires offline policy")
+    from kx_agent.runtime.compose import read_compose_file
+    compose = read_compose_file(Path(runtime.config.compose_file))
+    if (compose.get("x-konnaxion") or {}).get("capsule_id") != capsule_id:
+        _deny("running Compose selects another capsule")
+    services = {}
+    for service in runtime.ps():
+        if (service.service not in expected or service.service in services or
+                str(service.state).lower() != "running" or
+                not re.fullmatch(r"[a-f0-9]{12,64}", service.container_id or "")):
+            _deny("running service inventory differs from offline policy")
+        probe = runtime._run(["docker", "container", "inspect", "--format", "{{.Image}}", service.container_id], timeout=30)
+        if not probe.ok or probe.stdout.strip() != expected[service.service]:
+            _deny("running container image differs from admitted identity")
+        services[service.service] = expected[service.service]
+    if services != expected:
+        _deny("running service inventory incomplete")
+    return {"capsule_id": capsule_id, "service_count": len(services), "verified": True}
+
+
+def release_preflight(instance_id: str) -> dict[str, Any]:
+    """Read protected policy, never create trust, sign evidence or admit."""
+    policy = _policy(instance_id)
+    from kx_agent.security.evidence import _public_key_file
+    key = _public_key_file()
+    if not key.is_file() or key.is_symlink():
+        _deny("capsule public key missing or linked")
+    return {"instance_id": instance_id,
+            "capsule_public_key_sha256": _hash_file(key).removeprefix("sha256:"),
+            "policy_version": policy["policy_version"],
+            "capsule_id": policy.get("capsule_id"),
+            "image_reference_mode": policy.get("image_reference_mode", "registry-digest-v1"),
+            "reinforced_required": reinforced_required(instance_id, False)}
+
+
+def enforce_for_start(instance_id: str, runtime: Any, *, reinforced: bool = False) -> dict[str, Any] | None:
     if not admission_required(instance_id):
         return None
-    return check_activation(instance_id, runtime)
+    return check_activation(instance_id, runtime, reinforced=True) if reinforced else check_activation(instance_id, runtime)

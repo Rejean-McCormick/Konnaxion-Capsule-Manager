@@ -29,6 +29,7 @@ SUPPORTED_ACTIONS = frozenset(
         "deploy_droplet",
         "initialize_production_data",
         "publish_packaged_universes",
+        "bootstrap_droplet_agent",
     }
 )
 DEFAULT_OPERATION_CONCURRENCY = 1
@@ -171,6 +172,10 @@ def _safe_job_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         "one_click_release",
         "release_candidate_sha256",
         "release_prepare_only",
+        "release_prepare_transfer",
+        "refresh_agent_only",
+        "release_resume_job_id",
+        "reinforced_checks",
         "source_dir",
         "capsule_output_dir",
     }
@@ -306,46 +311,8 @@ def _command_failure_detail(label: str, result: Mapping[str, Any] | None) -> str
 def _refresh_healthy_agent_code(client: Any, data: Mapping[str, Any]) -> dict[str, Any]:
     """Refresh only Manager/Agent source on an already healthy Droplet Agent."""
 
-    from pathlib import PurePosixPath
-
-    from kx_manager.ui.droplet_bootstrap import (
-        _make_manager_bootstrap_archive,
-        _remote_refresh_agent_command,
-    )
-
-    archive_path = _make_manager_bootstrap_archive()
-    try:
-        remote_archive = f"/tmp/{archive_path.name}"
-        copied = client._scp_file_to_path(
-            data,
-            archive_path,
-            remote_archive,
-            timeout_seconds=600,
-        )
-        if not _result_ok(copied):
-            return copied
-
-        remote_root = str(data.get("remote_kx_root") or "/opt/konnaxion").rstrip("/")
-        remote_manager_dir = str(PurePosixPath(remote_root) / "manager")
-        command = _remote_refresh_agent_command(
-            remote_archive=remote_archive,
-            remote_kx_root=remote_root,
-            remote_manager_dir=remote_manager_dir,
-        )
-        ssh_runner = getattr(client, "_ssh_privileged", client._ssh)
-        result = ssh_runner(
-            data,
-            command,
-            timeout_seconds=900,
-            success_message="Healthy Droplet Agent source refreshed.",
-        )
-        result.setdefault("remote_manager_dir", remote_manager_dir)
-        return result
-    finally:
-        try:
-            archive_path.unlink(missing_ok=True)
-        except Exception:
-            pass
+    from kx_manager.services.agent_refresh_v67 import refresh_agent
+    return refresh_agent(client, data)
 
 
 def _sync_trusted_release_public_key(
@@ -614,123 +581,51 @@ def _run_one_click_release(
     )
 
     prepare_only = _coerce_bool(data.get("release_prepare_only"))
-    if prepare_only != bool(data.get("release_candidate_sha256")):
-        raise RuntimeError("Pinned candidate selection is only supported in explicit preparation mode")
-    progress_callback("keys", 5, "Verifying existing signed candidate." if prepare_only else
-                      "Preparing persistent Ed25519 release signing keys.")
-    prepared = release.prepare_signed_release(data)
-    data.update(
-        {
-            "capsule_id": prepared["capsule_id"],
-            "capsule_version": prepared["capsule_version"],
-            "capsule_file": prepared["capsule_file"],
-            "capsule_path": prepared["capsule_file"],
-            "public_key_file": prepared["public_key_file"],
-        }
-    )
-    _update_job(
-        job_id,
-        capsule_id=prepared["capsule_id"],
-        capsule_file=prepared["capsule_file"],
-    )
-    append_job_log(
-        job_id,
-        ("release: existing signed candidate verified " if prepare_only else "release: signed capsule built and verified ")
-        + f"({prepared['capsule_id']} {prepared['capsule_version']})",
-    )
-    progress_callback("release", 35, "Existing signed candidate verified." if prepare_only else "Signed production capsule built and verified.")
+    resume_id = str(data.get("release_resume_job_id") or "").strip()
+    resume = bool(resume_id)
+    resume_receipt = None
+    if resume:
+        from kx_manager.services.release_v67 import prepared_resume
+        resume_receipt = prepared_resume(resume_id, data, get_operation_job)
+        data["capsule_file"] = resume_receipt["capsule_file"]
+        data["release_candidate_sha256"] = resume_receipt["capsule_sha256"]
+    elif prepare_only != bool(data.get("release_candidate_sha256")):
+        raise RuntimeError("Pinned candidate selection requires explicit preparation or native resume")
 
-    client = _AgentHttpExecutionClient(
-        base_url=_remote_agent_base_url(data),
-        droplet_payload=data,
-    )
-
-    # Production-first path: if the private Agent already answers health, keep
-    # it running and rotate only the trusted release PUBLIC key. Reinstalling
-    # packages/Docker/uv on every application release adds avoidable failure
-    # modes and is not required to deploy a compatible signed Konnaxion capsule.
-    progress_callback("agent", 40, "Checking existing private Droplet Agent.")
+    client = _AgentHttpExecutionClient(base_url=_remote_agent_base_url(data), droplet_payload=data)
+    progress_callback("agent", 5, "Checking existing private Agent and admission policy.")
     pre_agent_health = client.check_droplet_agent(**data)
-    bootstrap_data: dict[str, Any]
+    if not _result_ok(pre_agent_health):
+        raise RuntimeError("Agent unavailable; use the separate Agent maintenance action. No automatic bootstrap.")
+    from kx_manager.services.release_v67 import check_control_plane
+    policy = check_control_plane(client, data, release.release_signing_paths(data)[1])
     agent_mode = "reuse"
-
-    if prepare_only:
-        # Provisioning and candidate import are separate, operator-controlled native steps.
-        # Do not rewrite trust, refresh a previously-qualified Agent, or bootstrap here.
-        if not _result_ok(pre_agent_health):
-            raise RuntimeError("Preparation requires an already healthy provisioned Agent")
-        bootstrap_data = {"ok": True, "skipped": True, "reason": "preprovisioned_agent"}
-    elif _result_ok(pre_agent_health):
-        progress_callback("agent", 43, "Existing Agent healthy; refreshing Agent code and trusted release key.")
-        refresh = _refresh_healthy_agent_code(client, data)
-        if _result_ok(refresh):
-            key_sync = _sync_trusted_release_public_key(
-                client,
-                data,
-                prepared["public_key_file"],
-            )
-        else:
-            key_sync = {"ok": False, "message": "Agent source refresh failed before key sync."}
-
-        if _result_ok(refresh) and _result_ok(key_sync):
-            bootstrap_data = {
-                "ok": True,
-                "skipped": True,
-                "reason": "existing_agent_refreshed",
-                "refresh": refresh,
-                "key_sync": key_sync,
-                "pre_health": pre_agent_health,
-            }
-            agent_mode = "refresh"
-            append_job_log(job_id, "agent: healthy Agent source refreshed; trusted release public key updated")
-        else:
-            failed = refresh if not _result_ok(refresh) else key_sync
-            append_job_log(
-                job_id,
-                "agent: lightweight refresh failed; falling back to full bootstrap: "
-                + _command_failure_detail("agent refresh", failed),
-            )
-            agent_mode = "bootstrap"
-            bootstrap = asyncio.run(
-                _handle_bootstrap_droplet_agent("bootstrap_droplet_agent", data)
-            )
-            bootstrap_data = bootstrap.to_dict()
-            if not bootstrap.ok:
-                raise RuntimeError(
-                    _command_failure_detail(
-                        "Droplet Agent bootstrap failed",
-                        bootstrap_data,
-                    )
-                )
-            append_job_log(job_id, "agent: full bootstrap completed after refresh fallback")
-    else:
-        agent_mode = "bootstrap"
-        append_job_log(
-            job_id,
-            "agent: existing Agent not healthy; full bootstrap required: "
-            + _command_failure_detail("pre-health", pre_agent_health),
-        )
-        progress_callback("agent", 43, "Agent unavailable; bootstrapping control plane.")
-        bootstrap = asyncio.run(_handle_bootstrap_droplet_agent("bootstrap_droplet_agent", data))
-        bootstrap_data = bootstrap.to_dict()
-        if not bootstrap.ok:
-            raise RuntimeError(
-                _command_failure_detail(
-                    "Droplet Agent bootstrap failed",
-                    bootstrap_data,
-                )
-            )
-        append_job_log(job_id, "agent: full bootstrap completed")
-
-    agent_health = client.check_droplet_agent(**data)
-    if not _result_ok(agent_health):
-        raise RuntimeError(
-            _command_failure_detail(
-                "Droplet Agent health failed after preparation",
-                agent_health,
-            )
-        )
-    progress_callback("agent", 50, f"Droplet Agent healthy ({agent_mode}).")
+    bootstrap_data = {"ok": True, "skipped": True, "reason": "compatible_agent_reused"}
+    reinforced = _coerce_bool(data.get("reinforced_checks")) or policy.get("reinforced_required") is True or bool((resume_receipt or {}).get("reinforced_checks"))
+    append_job_log(job_id, "agent: compatible Agent and existing trust reused; no refresh")
+    progress_callback("release", 10, "Verifying selected candidate." if (prepare_only or resume) else "Building an immutable signed release.")
+    prepared = release.prepare_signed_release(data)
+    digest = prepared.get("capsule_sha256") or release._candidate_sha256(Path(prepared["capsule_file"]))
+    data.update({"capsule_id": prepared["capsule_id"], "capsule_version": prepared["capsule_version"],
+                 "capsule_file": prepared["capsule_file"], "capsule_path": prepared["capsule_file"],
+                 "public_key_file": prepared["public_key_file"], "release_candidate_sha256": digest})
+    _update_job(job_id, capsule_id=prepared["capsule_id"], capsule_file=prepared["capsule_file"],
+                capsule_sha256=digest)
+    append_job_log(job_id, f"release: verified immutable candidate {prepared['capsule_id']} SHA256={digest}")
+    progress_callback("release", 35, "Signed capsule verified.")
+    # Candidate-bound V6.6 policy cannot admit a different new build. Preserve
+    # the local capsule and expose a native continuation rather than upload it
+    # or alter the live instance. Trusted policy provisioning is independent.
+    if policy.get("image_reference_mode") == "capsule-image-id-v1":
+        if (prepare_only or resume) and policy.get("capsule_id") != prepared["capsule_id"]:
+            raise RuntimeError("Selected capsule does not match Agent-owned admission policy")
+    if policy.get("image_reference_mode") == "capsule-image-id-v1" and not (prepare_only or resume):
+        return {"ok": True, "action": "deploy_droplet", "message": "Capsule built; waiting for candidate admission policy. No activation.",
+                "release_state": "awaiting-policy", "activated": False, "production_qualification": False,
+                "instance_id": data["instance_id"], "capsule_id": prepared["capsule_id"],
+                "capsule_file": prepared["capsule_file"], "capsule_sha256": digest, "reinforced_checks": reinforced}
+    agent_health = pre_agent_health
+    progress_callback("agent", 50, "Compatible Agent reused.")
 
     # Existing production instance => verified pre-deploy backup. A missing
     # instance is a first deployment and is not an error.
@@ -749,32 +644,14 @@ def _run_one_click_release(
         not _result_ok(status) and any(marker in status_text for marker in absent_markers)
     )
 
-    if prepare_only and (instance_absent or not _result_ok(status)):
-        raise RuntimeError("Offline preparation requires an existing instance")
-    if prepare_only:
+    if (prepare_only or resume) and (instance_absent or not _result_ok(status)):
+        raise RuntimeError("Offline preparation/resume requires an existing instance")
+    if _result_ok(status) and not instance_absent:
         backup = {"ok": True, "skipped": True, "reason": "native_update_owns_verified_backup"}
-    elif _result_ok(status) and not instance_absent:
-        progress_callback("backup", 54, "Creating verified pre-deploy backup.")
-        backup = client._post(
-            "/instances/backup",
-            {
-                "instance_id": data["instance_id"],
-                "backup_class": "pre_update",
-                "verify_after_create": True,
-            },
-        )
-        if not _result_ok(backup):
-            raise RuntimeError(
-                "Pre-deploy backup failed: " + str(backup.get("message") or backup)
-            )
-        append_job_log(job_id, "backup: verified pre-deploy backup completed")
     elif instance_absent:
         append_job_log(job_id, "backup: no existing instance detected; backup skipped")
     else:
-        raise RuntimeError(
-            "Unable to determine existing instance state before backup: "
-            + str(status.get("message") or status)
-        )
+        raise RuntimeError("Unable to determine existing instance state before update: " + str(status.get("message") or status))
     # Make the deploy request reflect the state we just verified remotely.
     # This is also the authority boundary for fresh-only schema-drift repair:
     # an existing instance must never be treated as a fresh deployment merely
@@ -797,17 +674,37 @@ def _run_one_click_release(
         progress_callback(f"deploy:{phase}", mapped, message, detail)
 
     request = _operation_request("deploy_droplet", data, deploy_progress)
+    request.update_existing = data["update_existing"]
     request.build = False
     request.verify = True
-    request.copy_capsule = not prepare_only
+    request.release_prepare_transfer = prepare_only and _coerce_bool(data.get("release_prepare_transfer"))
+    request.copy_capsule = (not prepare_only or request.release_prepare_transfer) and not resume
     request.run_security_gate = True
     request.start = not prepare_only
+    request.release_managed = True
+    request.reinforced_checks = reinforced
+    request.release_candidate_sha256 = digest
     if prepare_only:
         request.release_prepare_only = True
-        request.release_candidate_sha256 = prepared["capsule_sha256"]
-        if release._candidate_sha256(Path(prepared["capsule_file"])) != prepared["capsule_sha256"]:
+        if release._candidate_sha256(Path(prepared["capsule_file"])) != digest:
             raise RuntimeError("Candidate changed before preparation")
-    outcome = deploy.deploy_droplet(request)
+    if resume:
+        from kx_manager.services.release_v67 import claim_resume
+        # The preflight evaluates actual loaded images and signed admission.
+        # Missing evidence must not consume the continuation or stop containers.
+        progress_callback("admission", 60, "Checking native signed admission for prepared candidate.")
+        proof = client._post("/instances/release-admission-check", {
+            "instance_id": data["instance_id"], "capsule_id": prepared["capsule_id"],
+            "release_candidate_sha256": digest, "reinforced_checks": reinforced})
+        if not _result_ok(proof) or (proof.get("data") or {}).get("admitted") is not True:
+            raise RuntimeError("Candidate remains prepared; admission not ready. " + str(proof.get("message") or ""))
+        claim_resume(operation_job_dir(), resume_id, job_id)
+        request.release_resume = True
+        request.update_existing = True
+        backup = dict(resume_receipt["backup"])
+        outcome = deploy.start_droplet_instance(request)
+    else:
+        outcome = deploy.deploy_droplet(request)
     deploy_data = _serialize_result(outcome)
     if not bool(deploy_data.get("ok", getattr(outcome, "ok", False))):
         raise RuntimeError(
@@ -823,7 +720,18 @@ def _run_one_click_release(
                 "instance_id": data["instance_id"], "capsule_id": prepared["capsule_id"],
                 "capsule_file": prepared["capsule_file"], "capsule_sha256": prepared["capsule_sha256"],
                 "release_state": "prepared-not-admitted", "activated": False, "production_qualification": False,
-                "backup": prepared_data.get("pre_update_backup"), "deploy": deploy_data}
+                "backup": prepared_data.get("pre_update_backup"), "deploy": deploy_data, "reinforced_checks": reinforced}
+
+    if not resume and request.update_existing:
+        backup = dict((deploy_data.get("data") or {}).get("pre_update_backup") or {})
+        if backup.get("verified") is not True:
+            raise RuntimeError("Native update did not return a verified backup receipt")
+    if policy.get("image_reference_mode") == "capsule-image-id-v1":
+        actual = client._post("/instances/release-running", {"instance_id": data["instance_id"], "capsule_id": prepared["capsule_id"]})
+        if not _result_ok(actual) or (actual.get("data") or {}).get("verified") is not True:
+            raise RuntimeError("Activation response succeeded but running release identity is unconfirmed")
+    else:
+        actual = {"ok": False, "reason": "legacy image policy; identity not independently confirmed"}
 
     progress_callback("universes", 96, "Applying packaged Universe manifests.")
     universe_publish = _publish_packaged_universes(
@@ -865,7 +773,9 @@ def _run_one_click_release(
         try:
             response = httpx.get(public_url, follow_redirects=True, timeout=10.0)
             https_result = {
-                "ok": response.status_code < 400,
+                "ok": 200 <= response.status_code < 300 and
+                      httpx.URL(str(response.url)).host == httpx.URL(public_url).host and
+                      httpx.URL(str(response.url)).scheme == "https",
                 "url": public_url,
                 "status_code": response.status_code,
                 "final_url": str(response.url),
@@ -897,6 +807,10 @@ def _run_one_click_release(
         "public_key_fingerprint": prepared["public_key_fingerprint"],
         "signing_keys_created": prepared["signing_keys_created"],
         "agent_mode": agent_mode,
+        "reinforced_checks": reinforced,
+        "running_identity": actual,
+        "capsule_sha256": digest,
+        "activated": True,
         "bootstrap": bootstrap_data,
         "backup": backup,
         "deploy": deploy_data,
@@ -1419,6 +1333,15 @@ def _run_job(job_id: str, action: str, payload: Mapping[str, Any]) -> None:
         elif action == "publish_packaged_universes":
             result_data = _run_publish_packaged_universes(job_id, payload, progress_callback)
             success = bool(result_data.get("ok"))
+        elif action == "bootstrap_droplet_agent":
+            import asyncio
+            from kx_manager.ui.action_backends import _handle_bootstrap_droplet_agent
+            if not _coerce_bool(payload.get("refresh_agent_only")) or not _coerce_bool(payload.get("confirmed")):
+                raise RuntimeError("Background Agent maintenance requires explicit refresh-only confirmation")
+            progress_callback("agent-maintenance", 10, "Staging Manager and Diag; live Agent remains active until cutover.")
+            finished = asyncio.run(_handle_bootstrap_droplet_agent(action, {**payload, "background_job": False}))
+            result_data = finished.to_dict()
+            success = bool(finished.ok)
         elif action == "deploy_droplet" and _coerce_bool(payload.get("one_click_release")):
             result_data = _run_one_click_release(job_id, payload, progress_callback)
             success = bool(result_data.get("ok"))
@@ -1491,6 +1414,7 @@ def create_operation_job(action: str, payload: Mapping[str, Any]) -> dict[str, A
 
     labels = {
         "copy_capsule_to_droplet": "Copy Capsule to Droplet",
+        "bootstrap_droplet_agent": "UPDATE AGENT — Stage and refresh",
         "initialize_production_data": "Initialize Production Data",
         "publish_packaged_universes": "Publish Packaged Universes",
         "deploy_droplet": (

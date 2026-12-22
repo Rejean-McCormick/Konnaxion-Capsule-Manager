@@ -1214,6 +1214,14 @@ async def _handle_bootstrap_droplet_agent(
         droplet_payload=service_payload,
     )
 
+    if _truthy(payload.get("refresh_agent_only")):
+        if _truthy(payload.get("background_job")):
+            return _queue_operation_job(action, payload)
+        from kx_manager.services.agent_refresh_v67 import refresh_agent
+        result = refresh_agent(client, service_payload)
+        return _result_from_backend(action=action, outcome=result, payload=payload,
+                                    default_message="Agent maintenance finished.")
+
     archive_path: Path | None = None
 
     try:

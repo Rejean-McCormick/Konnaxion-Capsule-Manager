@@ -132,6 +132,7 @@ class AgentInfoResponse(APIModel):
     default_network_profile: NetworkProfile
     default_exposure_mode: ExposureMode
     allowed_services: list[str]
+    release_contract: str = "native-v67"
 
 
 class ErrorResponse(APIModel):
@@ -151,6 +152,7 @@ class CapsuleImportRequest(APIModel):
     verify: bool = True
     overwrite: bool = True
     capsule_id: str | None = Field(default=None, max_length=256)
+    expected_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class CapsuleVerifyRequest(APIModel):
@@ -258,12 +260,15 @@ class InstanceStartRequest(APIModel):
     run_security_gate: bool = True
     run_readiness_checks: bool = False
     repair_fresh_schema_drift: bool = False
+    reinforced_checks: bool = False
+    release_resume: bool = False
 
     # Current Manager deploy/start contract. These fields are consumed by the
     # Agent dispatcher to bind image loading/security checks to the capsule
     # that was just imported. Keep them optional for older/local callers.
     capsule_id: str | None = Field(default=None, min_length=1, max_length=256)
     capsule_version: str | None = Field(default=None, min_length=1, max_length=256)
+    release_candidate_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     force_recreate_after_image_load: bool | None = None
 
     @model_validator(mode="after")
@@ -876,6 +881,40 @@ async def create_instance(
     handler: AgentActionHandler = Depends(get_action_handler),
 ) -> ActionResponse:
     return await run_agent_action(handler, "instance_create", payload)
+
+
+@router.post("/instances/release-preflight")
+async def release_preflight(payload: InstanceRequest) -> dict[str, Any]:
+    from kx_agent.security.release_admission import release_preflight as inspect_policy
+    try:
+        return {"ok": True, "data": inspect_policy(payload.instance_id)}
+    except Exception as exc:
+        # Do not expose filesystem details, secret data or an authorization.
+        return {"ok": False, "message": str(exc) if type(exc).__name__ == "SecurityGateBlockingError" else "Release policy preflight failed."}
+
+
+@router.post("/instances/release-running")
+async def release_running(payload: InstanceStartRequest) -> dict[str, Any]:
+    from kx_agent.runtime.docker import runtime_for_instance
+    from kx_agent.security.release_admission import running_release
+    try:
+        return {"ok": True, "data": running_release(payload.instance_id, payload.capsule_id or "", runtime_for_instance(payload.instance_id))}
+    except Exception:
+        return {"ok": False, "message": "Running offline release identity could not be verified."}
+
+
+@router.post("/instances/release-admission-check")
+async def release_admission_check(payload: InstanceStartRequest) -> dict[str, Any]:
+    """Read-only pre-start check for resume; final start still enforces the PEP."""
+    from kx_agent.runtime.docker import runtime_for_instance
+    from kx_agent.security.release_admission import check_activation, validate_prepared_resume
+    try:
+        validate_prepared_resume(payload.instance_id, payload.capsule_id or "", payload.release_candidate_sha256 or "")
+        runtime = runtime_for_instance(payload.instance_id)
+        runtime.validate_available()
+        return {"ok": True, "data": check_activation(payload.instance_id, runtime, reinforced=payload.reinforced_checks)}
+    except Exception as exc:
+        return {"ok": False, "message": str(exc) if type(exc).__name__ == "SecurityGateBlockingError" else "Native admission check failed."}
 
 
 @router.post("/instances/start", response_model=ActionResponse)

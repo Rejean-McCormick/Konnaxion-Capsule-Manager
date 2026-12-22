@@ -124,7 +124,8 @@ def test_one_click_release_orchestrates_backup_deploy_and_final_health(
 ) -> None:
     import httpx
 
-    from kx_manager.services import deploy, operation_jobs, release
+    from kx_manager.services import deploy, operation_jobs, release, release_v67
+    monkeypatch.setattr(release_v67, "check_control_plane", lambda *a: {"image_reference_mode": "fixture"})
     from kx_manager.ui import action_backends, agent_execution_client
     from kx_manager.ui.action_models import GuiActionResult
 
@@ -220,7 +221,7 @@ def test_one_click_release_orchestrates_backup_deploy_and_final_health(
             action="deploy_droplet",
             instance_id="konnaxion-prod",
             message="deployed",
-            data={"public_url": "https://example.test"},
+            data={"public_url": "https://example.test", "pre_update_backup": {"verified": True, "backup_id": "b1"}},
         ),
     )
 
@@ -251,13 +252,10 @@ def test_one_click_release_orchestrates_backup_deploy_and_final_health(
 
     assert result["ok"] is True, result.get("message")
     assert result["public_url"] == "https://example.test"
-    assert result["agent_mode"] == "refresh"
+    assert result["agent_mode"] == "reuse"
     assert bootstrap_calls == []
-    assert ("/instances/backup", {
-        "instance_id": "konnaxion-prod",
-        "backup_class": "pre_update",
-        "verify_after_create": True,
-    }) in calls
+    assert not any(path == "/instances/backup" for path, _ in calls)
+    assert result["backup"]["verified"] is True
     assert any(path == "/instances/health" for path, _payload in calls)
     assert events[-1][0] == "complete"
 
@@ -380,7 +378,8 @@ def test_one_click_runtime_prefers_operator_env_over_job_payload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import httpx
-    from kx_manager.services import deploy, operation_jobs, release
+    from kx_manager.services import deploy, operation_jobs, release, release_v67
+    monkeypatch.setattr(release_v67, "check_control_plane", lambda *a: {"image_reference_mode": "fixture"})
     from kx_manager.ui import agent_execution_client
 
     _isolate_droplet_environment(monkeypatch)
@@ -417,7 +416,7 @@ def test_one_click_runtime_prefers_operator_env_over_job_payload(
     class Request:
         build=False; verify=True; copy_capsule=True; run_security_gate=True; start=True
     monkeypatch.setattr(operation_jobs, "_operation_request", lambda *a, **k: Request())
-    monkeypatch.setattr(deploy, "deploy_droplet", lambda request: deploy.DeployResult(ok=True, action="deploy_droplet", instance_id="konnaxion-prod", message="ok", data={"public_url":"https://example.test"}))
+    monkeypatch.setattr(deploy, "deploy_droplet", lambda request: deploy.DeployResult(ok=True, action="deploy_droplet", instance_id="konnaxion-prod", message="ok", data={"public_url":"https://example.test", "pre_update_backup":{"verified":True,"backup_id":"b1"}}))
     class Response:
         status_code=200; url="https://example.test/"
     monkeypatch.setattr(httpx, "get", lambda *a, **k: Response())

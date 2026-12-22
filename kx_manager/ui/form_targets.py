@@ -356,6 +356,10 @@ class DropletTargetForm:
     one_click_release: bool = False
     release_candidate_sha256: str | None = None
     release_prepare_only: bool = False
+    release_prepare_transfer: bool = False
+    reinforced_checks: bool = False
+    refresh_agent_only: bool = False
+    release_resume_job_id: str | None = None
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "DropletTargetForm":
@@ -551,6 +555,10 @@ class DropletTargetForm:
             one_click_release=_bool(normalized, "one_click_release", default=False),
             release_candidate_sha256=str(normalized.get("release_candidate_sha256") or "").strip() or None,
             release_prepare_only=_bool(normalized, "release_prepare_only", default=False),
+            release_prepare_transfer=_bool(normalized, "release_prepare_transfer", default=False),
+            reinforced_checks=_bool(normalized, "reinforced_checks", default=False),
+            refresh_agent_only=_bool(normalized, "refresh_agent_only", default=False),
+            release_resume_job_id=str(normalized.get("release_resume_job_id") or "").strip() or None,
         )
 
         # Target configuration requires an existing local SSH key at target-set
@@ -668,7 +676,15 @@ class DeployDropletForm(DropletTargetForm):
         normalized["action"] = "deploy_droplet"
         base = DropletTargetForm.from_mapping(normalized)
 
-        if base.release_candidate_sha256 or base.release_prepare_only:
+        if base.release_prepare_transfer and not base.release_prepare_only:
+            raise FormValidationError("Preparation transfer requires preparation mode.", field="release_prepare_transfer")
+        if base.release_resume_job_id:
+            import re
+            if not (base.one_click_release and base.background_job and base.confirmed
+                    and not base.release_prepare_only
+                    and re.fullmatch(r"[a-f0-9-]{36}", base.release_resume_job_id)):
+                raise FormValidationError("Resume requires a confirmed native preparation job.", field="release_resume_job_id")
+        elif base.release_candidate_sha256 or base.release_prepare_only:
             if not (base.one_click_release and base.background_job and base.release_prepare_only
                     and base.release_candidate_sha256 and base.capsule_file):
                 raise FormValidationError("Candidate preparation requires explicit digest, capsule, and background GO LIVE preparation.", field="release_candidate_sha256")

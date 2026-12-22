@@ -9,6 +9,7 @@ from typing import Any
 
 from kx_manager.ui.page_parts.common import (
     action_form,
+    button_form,
     capsule_id_field,
     capsule_output_dir_field,
     capsule_version_field,
@@ -237,11 +238,38 @@ def _netcup_fresh_vps_card(context: Mapping[str, Any]) -> str:
     )
 
 
+def _native_candidate_card(context: Mapping[str, Any]) -> str:
+    payload = droplet_payload(context)
+    default_capsule = payload.pop("capsule_file", "")
+    for key in ("capsule_path", "release_candidate_sha256", "reinforced_checks"):
+        payload.pop(key, None)
+    payload.update(one_click_release="true", background_job="true", confirmed="true",
+                   release_prepare_only="true", release_prepare_transfer="true")
+    return render_card(
+        "PREPARE EXISTING SIGNED RELEASE",
+        "<p>Select the original signed capsule and independent SHA256 after candidate policy provisioning. "
+        "The running instance is not activated. Exact canonical remote archives are reused.</p>"
+        + action_form("deploy_droplet", [
+            field("capsule_file", "Local signed capsule", default_capsule, required=True),
+            field("release_candidate_sha256", "Expected SHA256", "", required=True),
+            field("reinforced_checks", "Reinforced checks", False, field_type="checkbox"),
+        ], hidden=payload, submit_label="PREPARE CANDIDATE", classes="kx-stack"),
+    )
+
+
 def _droplet_operation_cards(context: Mapping[str, Any]) -> str:
     """Render Droplet deployment cards in operator workflow order."""
 
     return render_grid(
         [
+            _native_candidate_card(context),
+            render_card(
+                "UPDATE AGENT — existing VPS",
+                "<p>Stage Manager and Diag from clean main, test relocatable environment, then restart only the Agent. No application deployment or key rotation.</p>",
+                footer=button_form("bootstrap_droplet_agent", "UPDATE AGENT", payload={
+                    **droplet_payload(context), "refresh_agent_only": "true", "background_job": "true", "confirmed": "true"},
+                    variant="danger"),
+            ),
             render_card(
                 "1. Bootstrap Droplet Agent",
                 (

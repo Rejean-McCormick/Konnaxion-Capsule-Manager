@@ -1274,6 +1274,27 @@ def _render_operation_job_page(job: Mapping[str, Any]) -> HTMLResponse:
             + "</pre></section>"
         )
 
+    continuation = ""
+    result = job.get("result") or {}
+    if status == "succeeded" and result.get("release_state") in {"prepared-not-admitted", "awaiting-policy"}:
+        from kx_manager.ui.page_parts.common import button_form
+        fields = dict(job.get("payload") or {})
+        fields.update(one_click_release="true", background_job="true", confirmed="true",
+                      capsule_file=result["capsule_file"], release_candidate_sha256=result["capsule_sha256"])
+        if result["release_state"] == "prepared-not-admitted":
+            fields.update(release_resume_job_id=job["job_id"], release_prepare_only="false", release_prepare_transfer="false")
+            title = "GO LIVE — RESUME ADMITTED CANDIDATE"
+        else:
+            fields.update(release_prepare_only="true", release_prepare_transfer="true")
+            fields.pop("release_resume_job_id", None)
+            title = "PREPARE CANDIDATE AFTER POLICY PROVISIONING"
+        fields.pop("reinforced_checks", None)
+        reinforced = result.get("reinforced_checks") is True
+        if reinforced:
+            fields["reinforced_checks"] = "true"
+        continuation = '<section class="card"><h3>Native continuation</h3>' + button_form(
+            "deploy_droplet", title, payload=fields, variant="danger", reinforced_option=not reinforced) + '</section>'
+
     refresh_note = (
         "This page refreshes every 2 seconds while the operation is active."
         if active
@@ -1338,6 +1359,7 @@ def _render_operation_job_page(job: Mapping[str, Any]) -> HTMLResponse:
         + escape(str(job.get("log_file") or "-"))
         + "</code></p></section>"
         + error_html
+        + continuation
         + '<section class="card"><h3>Live Operation Log</h3><pre>'
         + escape(log_tail)
         + "</pre></section><p>"

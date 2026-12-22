@@ -217,7 +217,7 @@ class _AgentHttpExecutionClient:
         )
 
         # Update is not idempotent. A lost response does not prove it failed.
-        if normalized_method == "POST" and normalized_path == "/instances/update":
+        if normalized_method == "POST" and normalized_path in {"/instances/update", "/instances/start", "/capsules/import"}:
             max_attempts = 1
 
         for attempt in range(1, max_attempts + 1):
@@ -417,6 +417,8 @@ class _AgentHttpExecutionClient:
         return self._copy_capsule(payload)
 
     def _copy_capsule(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if payload.get("expected_sha256"):
+            return self._copy_pinned_capsule(payload)
         capsule_file = Path(_require_payload_text(payload, "capsule_file"))
         if not capsule_file.exists() or not capsule_file.is_file():
             return {
@@ -522,6 +524,73 @@ runuser -u kx-agent -- test -r {shlex.quote(remote_capsule_path)}
             result["remote_capsule_access_prepared"] = True
             result["message"] = "Capsule copied to Droplet."
 
+        return result
+
+    def _copy_pinned_capsule(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """SCP to unique staging, validate both ends, install without replacing.
+
+        No automatic retry for mutation. An exact existing protected archive is
+        reused; a colliding archive fails and is never removed.
+        """
+        import hashlib
+        import uuid
+        digest = str(payload["expected_sha256"])
+        local = Path(_require_payload_text(payload, "capsule_file"))
+        remote_dir = PurePosixPath(_require_payload_text(payload, "remote_capsule_dir"))
+        remote = remote_dir / local.name
+        if (not re.fullmatch(r"[0-9a-f]{64}", digest) or not local.is_file() or local.is_symlink()
+                or not remote_dir.is_absolute() or ".." in remote_dir.parts
+                or not re.fullmatch(r"konnaxion-v14-[a-z0-9_.-]+\.kxcap", local.name)
+                or str(payload.get("remote_capsule_path") or remote) != str(remote)):
+            return {"ok": False, "message": "Invalid pinned capsule transfer identity"}
+        with local.open("rb") as handle:
+            if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
+                return {"ok": False, "message": "Local pinned capsule changed"}
+        q = shlex.quote
+        probe = self._ssh_privileged(payload, f"""set -eu
+test -d {q(str(remote_dir))}
+test ! -L {q(str(remote_dir))}
+if test -e {q(str(remote))} || test -L {q(str(remote))}; then
+  test -f {q(str(remote))}
+  test ! -L {q(str(remote))}
+  printf '%s  %s\n' {q(digest)} {q(str(remote))} | sha256sum -c - >/dev/null
+  runuser -u kx-agent -- test -r {q(str(remote))}
+  echo KX_REUSE
+else
+  echo KX_MISSING
+fi
+""", timeout_seconds=180, success_message="Pinned capsule checked.")
+        markers = str(probe.get("stdout") or "").strip().splitlines()
+        if not probe.get("ok"):
+            return probe
+        if markers == ["KX_REUSE"]:
+            return {"ok": True, "reused": True, "remote_capsule_path": str(remote), "message": "Exact remote capsule reused."}
+        if markers != ["KX_MISSING"]:
+            return {"ok": False, "message": "Remote capsule state is ambiguous"}
+        stage = "/tmp/kxcap-upload-" + uuid.uuid4().hex
+        upload = _run_argv(self._scp_argv(payload, local, stage), timeout_seconds=3600)
+        if not upload.get("ok"):
+            return upload
+        # Create a root-owned temporary file on the destination filesystem.
+        # Link atomically (without replacement) only after the copied bytes match.
+        command = f"""set -eu
+test -f {q(stage)}
+test ! -L {q(stage)}
+test -d {q(str(remote_dir))}
+test ! -L {q(str(remote_dir))}
+tmp=$(mktemp {q(str(remote_dir / ".kxcap-transfer.XXXXXX"))})
+trap 'rm -f -- "$tmp"' EXIT
+install -m 0640 -o root -g kx-agent {q(stage)} "$tmp"
+printf '%s  %s\n' {q(digest)} "$tmp" | sha256sum -c - >/dev/null
+ln -T -- "$tmp" {q(str(remote))}
+runuser -u kx-agent -- test -r {q(str(remote))}
+rm -f -- {q(stage)}
+echo KX_TRANSFERRED
+"""
+        result = self._ssh_privileged(payload, command, timeout_seconds=300, success_message="Pinned capsule installed.")
+        if result.get("ok") and str(result.get("stdout") or "").strip() != "KX_TRANSFERRED":
+            return {"ok": False, "message": "No pinned transfer receipt"}
+        result["remote_capsule_path"] = str(remote)
         return result
 
     def _prepare_remote_capsule_access(
@@ -1022,7 +1091,7 @@ fi
         # bootstrap channel. Normalize legacy root-only capsule permissions
         # immediately before import so a v14+ non-root Agent can read the
         # already-copied file even when the Copy Capsule step was skipped.
-        if self._use_ssh_agent_transport():
+        if self._use_ssh_agent_transport() and not merged_payload.get("expected_sha256"):
             access_result = self._prepare_remote_capsule_access(
                 merged_payload,
                 capsule_path,
@@ -1041,6 +1110,8 @@ fi
             "capsule_id": merged_payload.get("capsule_id"),
         }
 
+        if merged_payload.get("expected_sha256"):
+            agent_payload["expected_sha256"] = merged_payload["expected_sha256"]
         result = self._post("/capsules/import", agent_payload)
 
         if _agent_rejected_new_import_fields(result):
@@ -1376,6 +1447,9 @@ fi
         ):
             agent_payload["force_recreate_after_image_load"] = True
 
+        for field in ("reinforced_checks", "release_resume", "release_candidate_sha256"):
+            if field in merged_payload:
+                agent_payload[field] = merged_payload[field]
         result = self._post("/instances/start", agent_payload)
 
         if _agent_rejected_new_start_instance_fields(result):
