@@ -1,5 +1,7 @@
 # GO LIVE V6.7 — une voie native, deux niveaux de contrôle
 
+> Historique V6.7. Voir [le guide V6.8](./GO_LIVE_V68.md) pour la reprise et le contrat actif.
+
 21 décembre 2026. Base auditée : Manager `74d73c16b109272dc03c98fd1076e0d8aae5abcf`, Diag `a90b3c185f3e1ec746a46df4f890313f7a1dbfc4`. Livraison de code et tests sur main, pas un certificat de production. Ce document prévaut pour l'orchestration V6.7 sur les procédures ponctuelles V6.6 et les packs de reprise.
 
 ## Expérience opérateur

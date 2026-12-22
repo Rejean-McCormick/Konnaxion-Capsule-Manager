@@ -84,15 +84,22 @@ def _verify_capsule(capsule_id: str | None) -> tuple[bool, bool, dict[str, Any]]
     }
 
 def _firewall_enabled() -> tuple[bool, dict[str, Any]]:
+    # Fixed, read-only command; no caller-controlled argv or privilege escalation
+    # of the Agent itself. The optional sudo rule is provisioned by the owner.
+    def ufw_active(text: str) -> bool:
+        return (text.splitlines() or [""])[0].strip().lower() == "status: active"
+
     probes = (
-        (['ufw', 'status'], 'ufw', lambda text: 'status: active' in text.lower()),
+        (['ufw', 'status'], 'ufw', ufw_active),
         (['firewall-cmd', '--state'], 'firewalld', lambda text: text.strip().lower() == 'running'),
+        (['/usr/bin/sudo', '-n', '--', '/usr/sbin/ufw', 'status'], 'ufw-readonly-sudo', ufw_active),
     )
     for argv, name, detector in probes:
         try:
             cp = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, encoding='utf-8', errors='replace', timeout=10, check=False)
-        except (FileNotFoundError, subprocess.TimeoutExpired):
+                                text=True, encoding='utf-8', errors='replace', timeout=10, check=False,
+                                env={**os.environ, "LC_ALL": "C"})
+        except (OSError, subprocess.TimeoutExpired):
             continue
         if cp.returncode == 0:
             active = detector(cp.stdout or '')
