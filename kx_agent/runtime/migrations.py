@@ -51,6 +51,56 @@ except Exception:
 """
 
 
+def _database_auth_probe(base: Sequence[str], timeout_seconds: int) -> subprocess.CompletedProcess[str]:
+    """Run a no-pull auth probe, including Compose versions without run --pull.
+
+    Only an explicit CLI parser rejection permits the compatibility path.
+    Never retry an authentication failure, a timeout or an ambiguous runtime
+    error. The fallback accepts a locally present immutable config ID and the
+    effective service pull policy, not a caller-supplied tag or raw YAML.
+    """
+    kwargs = dict(check=False, capture_output=True, text=True, timeout=timeout_seconds)
+    service = DockerService.DJANGO_API.value
+    command = [*base, "run", "--rm", "--no-deps", "-T"]
+    tail = [service, "python", "-c", DATABASE_AUTH_PROBE]
+    probe = subprocess.run([*command, "--pull", "never", *tail], **kwargs)
+    if probe.returncode == 0 or not any(
+        line.strip() == "unknown flag: --pull"
+        for line in (probe.stderr or "").splitlines()
+    ):
+        return probe
+
+    # The rejected command never ran Django. Old Compose still honors the
+    # resolved service pull_policy; prove both policy and image presence.
+    rendered = subprocess.run([*base, "config", "--format", "json"], **kwargs)
+    try:
+        if rendered.returncode != 0:
+            raise ValueError("config failed")
+        entry = json.loads(rendered.stdout)["services"][service]
+        image = entry.get("image")
+        if (
+            not isinstance(image, str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+            or entry.get("pull_policy") != "never"
+            or "build" in entry
+        ):
+            raise ValueError("offline policy/image invalid")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise MigrationError(
+            "Docker Compose run lacks --pull; effective immutable offline "
+            "image and pull_policy=never required. Credentials unchanged."
+        ) from None
+    inspected = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", image], **kwargs
+    )
+    if inspected.returncode != 0 or inspected.stdout.strip() != image:
+        raise MigrationError(
+            "Docker Compose compatibility probe refused: local immutable "
+            "image not verified. Credentials unchanged."
+        )
+    return subprocess.run([*command, *tail], **kwargs)
+
+
 def reconcile_postgres_credentials(
     instance_id: str,
     *,
@@ -270,14 +320,7 @@ def reconcile_postgres_credentials(
     # A Unix-socket psql/pg_isready probe does not establish password auth.
     # Never pass a secret in argv or return arbitrary probe output.
     try:
-        probe = subprocess.run(
-            [*base, "run", "--rm", "--no-deps", "-T", "--pull", "never",
-             DockerService.DJANGO_API.value, "python", "-c", DATABASE_AUTH_PROBE],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-        )
+        probe = _database_auth_probe(base, timeout_seconds)
     except (OSError, subprocess.TimeoutExpired):
         raise MigrationError("PostgreSQL authentication probe could not complete; credentials unchanged.") from None
     if probe.returncode != 0 or DATABASE_AUTH_OK not in (probe.stdout or "").splitlines():

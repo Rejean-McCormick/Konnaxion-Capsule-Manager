@@ -1,3 +1,5 @@
+> **V6.11.7 — reprise après échec Compose pendant le GO LIVE :** [correctif et procédure native](docs/GO_LIVE_V6117_COMPOSE_COMPAT.md). Ne pas réinitialiser PostgreSQL ni rejouer une activation incertaine. Réutiliser la préparation et les preuves valides, contrôler le PEP réel et vérifier HTTPS.
+
 > **Référence active V6.11 — GO LIVE et profil Développement :** [guide opératoire et consignes IA](docs/GO_LIVE_V611_DEVELOPMENT.md). Lire en premier pour toute reprise de capsule autonome. Standard et Renforcé inchangés ; Développement explicitement non Standard, aucune preuve inventée.
 
 > **V6.10.1 — référence opératoire actuelle :** [guide de reprise unique](docs/GO_LIVE_V6101.md). Corriger le contexte réel du service et n’autoriser que la restauration isolée par permis root exact, temporaire et non public. Ne jamais modifier le mode global ni le PEP. Réutiliser le reçu chiffré immuable, les autorités et le job préparé. Les collectes SEC ne sont pas des attestations; aucun faux PASS, aucune branche secondaire.

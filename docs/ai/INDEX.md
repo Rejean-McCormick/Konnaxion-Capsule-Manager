@@ -1,3 +1,5 @@
+> **V6.11.7 — reprise après échec Compose pendant le GO LIVE :** [correctif et procédure native](../GO_LIVE_V6117_COMPOSE_COMPAT.md). Ne pas réinitialiser PostgreSQL ni rejouer une activation incertaine. Réutiliser la préparation et les preuves valides, contrôler le PEP réel et vérifier HTTPS.
+
 > **Référence active V6.11 — GO LIVE et profil Développement :** [guide opératoire et consignes IA](../GO_LIVE_V611_DEVELOPMENT.md). Lire en premier pour toute reprise de capsule autonome. Standard et Renforcé inchangés ; Développement explicitement non Standard, aucune preuve inventée.
 
 <!-- koa-multilingual-v6-20261129:begin -->
