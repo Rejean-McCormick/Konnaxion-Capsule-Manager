@@ -95,6 +95,14 @@ entrypoints:
         - fail2ban_or_equivalent_recommended
 
 routing:
+  # Required contract for the renderer and the Manager, not a receipt of execution.
+  traefik_enabled: true
+  public_entrypoint_enabled: true
+  traefik_provider: file
+  public_host_fields: [domain, droplet_domain, public_host, host]
+  ssh_target_fields: [droplet_host, target_host]
+  manager_host_source_order: [domain, droplet_domain, public_host, public_url, url, host, kx_host, KX_HOST, droplet_host, target_host]
+  host_required_for_agent_endpoints: [/instances/create, /network/set-profile]
   "/":
     service: frontend-next
     internal_port: 3000
@@ -225,6 +233,15 @@ security_gate:
     - no_privileged_containers
     - no_host_network
     - allowed_images_only
+    - public_host_present
+    - public_host_not_localhost
+    - runtime_env_host_matches_profile
+    - traefik_dynamic_host_matches_profile
+    - frontend_public_env_matches_profile
+    - traefik_host_rules_contain_kx_host
+    - traefik_host_rules_contain_kx_host_aliases
+    - django_allowed_hosts_contains_kx_host
+    - django_allowed_hosts_contains_kx_host_aliases
   checks:
     - capsule_signature
     - image_checksums
@@ -239,12 +256,34 @@ security_gate:
     - no_privileged_containers
     - no_host_network
     - allowed_images_only
+    - public_host_present
+    - public_host_not_localhost
+    - runtime_env_host_matches_profile
+    - traefik_dynamic_host_matches_profile
+    - frontend_public_env_matches_profile
+    - traefik_host_rules_contain_kx_host
+    - traefik_host_rules_contain_kx_host_aliases
+    - django_allowed_hosts_contains_kx_host
+    - django_allowed_hosts_contains_kx_host_aliases
     - admin_surface_private
     - backup_configured
   warn_checks:
     - firewall_enabled
     - admin_surface_private
     - backup_configured
+
+runtime:
+  regenerate_runtime_on_host_change: true
+  network_set_profile_regenerates:
+    - env/kx.env
+    - env/django.env
+    - env/frontend.env
+    - state/docker-compose.runtime.yml
+    - state/traefik-dynamic.yml
+  network_set_profile_preserves:
+    - DJANGO_SECRET_KEY
+    - POSTGRES_PASSWORD
+    - DATABASE_URL password component
 
 runtime_policy:
   allow_unknown_images: false

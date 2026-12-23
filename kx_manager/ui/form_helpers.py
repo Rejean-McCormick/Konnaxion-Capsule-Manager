@@ -440,6 +440,8 @@ def _absolute_posix_path(value: str, field: str) -> str:
             field=field,
         )
 
+    if ".." in PurePosixPath(value).parts:
+        raise FormValidationError("Parent traversal is not allowed.", field=field)
     return str(PurePosixPath(value))
 
 

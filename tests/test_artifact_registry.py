@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import shutil
 
 import pytest
 import yaml
@@ -21,22 +20,30 @@ from kx_shared.artifact_descriptor import (
     ArtifactDescriptorError,
     write_artifact_descriptor,
 )
-from kx_shared.konnaxion_constants import KX_ROOT
 from kx_shared.paths import artifact_registry_file
 
 
 @pytest.fixture()
-def runtime_root() -> Path:
-    root = Path(str(KX_ROOT))
-    root.mkdir(parents=True, exist_ok=True)
-    shutil.rmtree(root / "shared" / "registry", ignore_errors=True)
-    for path in (root / "capsules").glob("cap-*.kxcap") if (root / "capsules").exists() else ():
-        path.unlink(missing_ok=True)
-    capsule_extracts = root / "shared" / "capsules"
-    if capsule_extracts.exists():
-        for path in capsule_extracts.glob("cap-*"):
-            shutil.rmtree(path, ignore_errors=True)
-    return root
+def runtime_root(isolated_agent_root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from kx_agent.artifacts import registry
+    from kx_shared import paths
+
+    monkeypatch.setattr(registry, "assert_under_root", paths.assert_under_root)
+    assert registry.artifact_registry_file() == isolated_agent_root / "shared/registry/installed-artifacts.json"
+    assert registry.instances_dir() == isolated_agent_root / "instances"
+    return isolated_agent_root
+
+
+def test_registry_never_uses_adjacent_data(runtime_root: Path) -> None:
+    from kx_agent.artifacts import registry
+    from kx_shared.paths import KonnaxionPathError
+
+    sibling = runtime_root.parent / "outside.kxcap"
+    sibling.write_bytes(b"keep")
+    with pytest.raises(KonnaxionPathError):
+        registry.assert_under_root(runtime_root / ".." / sibling.name)
+    assert list_artifacts()["items"] == []
+    assert sibling.read_bytes() == b"keep"
 
 
 def descriptor(

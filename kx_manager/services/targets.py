@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 import re
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 from typing import Any, Mapping
 
 from kx_shared.konnaxion_constants import ExposureMode, NetworkProfile
@@ -190,6 +192,12 @@ def build_target_config(
     """
 
     mode = normalize_target_mode(target_mode)
+    nested = extra.pop("extra", {})
+    if not isinstance(nested, Mapping) or not all(isinstance(k, str) for k in nested):
+        raise TargetConfigError("extra must be a mapping with text keys.")
+    if any(k in extra and extra[k] != v for k, v in nested.items()):
+        raise TargetConfigError("Contradictory target fields.")
+    extra = {**nested, **extra}
 
     profile = (
         normalize_network_profile(network_profile)
@@ -204,6 +212,12 @@ def build_target_config(
     )
 
     if mode == TargetMode.DROPLET:
+        public_host = next(
+            (_optional_str(value) for value in (
+                extra.get("domain"), extra.get("droplet_domain"), extra.get("public_host"), host,
+            ) if _optional_str(value)),
+            None,
+        )
         config: TargetConfig = DropletTargetConfig(
             target_mode=mode,
             network_profile=profile,
@@ -211,7 +225,7 @@ def build_target_config(
             instance_id=instance_id,
             runtime_root=runtime_root,
             capsule_dir=capsule_dir,
-            host=host,
+            host=public_host,
             public_mode_expires_at=public_mode_expires_at,
             confirmed=confirmed,
             extra=dict(extra),
@@ -221,13 +235,9 @@ def build_target_config(
             ssh_key_path=extra.get("ssh_key_path"),
             remote_kx_root=_optional_str(extra.get("remote_kx_root") or runtime_root),
             remote_capsule_dir=_optional_str(extra.get("remote_capsule_dir") or capsule_dir),
-            domain=_optional_str(
-                extra.get("domain")
-                or extra.get("droplet_domain")
-                or extra.get("public_host")
-            ),
+            domain=public_host,
             remote_agent_url=_optional_str(extra.get("remote_agent_url")),
-            ssh_port=int(extra.get("ssh_port") or 22),
+            ssh_port=_ssh_port(extra.get("ssh_port", 22)),
         )
     else:
         config = TargetConfig(
@@ -298,7 +308,9 @@ def target_env(config: TargetConfig) -> dict[str, str]:
         "KX_TARGET_INSTANCE_ID": config.instance_id,
     }
 
-    if config.host:
+    if config.target_mode == TargetMode.DROPLET:
+        env["KX_TARGET_HOST"] = str(_target_field(config, "domain")).strip()
+    elif config.host:
         env["KX_TARGET_HOST"] = config.host
 
     if config.public_mode_expires_at:
@@ -325,7 +337,11 @@ def target_env(config: TargetConfig) -> dict[str, str]:
             continue
 
         env_key = _extra_env_key(key)
-        env[env_key] = str(value)
+        # Extra metadata cannot replace an already validated field.
+        if (key.strip().upper().replace("-", "_").startswith(("KX_DROPLET_", "KX_TARGET_"))
+                or env_key.startswith("KX_DROPLET_")):
+            continue
+        env.setdefault(env_key, str(value))
 
     return env
 
@@ -414,6 +430,74 @@ def _validate_temporary_public(config: TargetConfig) -> None:
     _reject_droplet_fields(config)
 
 
+def _ssh_port(value: Any) -> int:
+    if isinstance(value, bool) or not re.fullmatch(r"[0-9]{1,5}", str(value)):
+        raise TargetConfigError("ssh_port must be an integer.")
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise TargetConfigError("ssh_port must be between 1 and 65535.")
+    return port
+
+
+def _host_key(value: str) -> str:
+    host = value.strip().lower().removesuffix(".")
+    if "%" in host:
+        raise TargetConfigError("Invalid remote hostname.")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        address = ip_address(host)
+    except ValueError:
+        if not host or len(host) > 253 or any(
+            not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in host.split(".")
+        ) or re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", host):
+            raise TargetConfigError("Invalid remote hostname.")
+        return host
+    return str(getattr(address, "ipv4_mapped", None) or address)
+
+
+def _local_host(host: str) -> bool:
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def validate_remote_host(value: str) -> None:
+    if _local_host(_host_key(value)):
+        raise TargetConfigError("The public target cannot be a local address.")
+
+
+def remote_agent_host(value: str) -> str:
+    if any(ch.isspace() or ch in "\\\x00" for ch in value):
+        raise TargetConfigError("Invalid remote Agent URL.")
+    try:
+        url = urlsplit(value)
+        if (url.scheme not in {"http", "https"} or not url.hostname
+                or url.username is not None or url.password is not None
+                or url.port == 0 or url.fragment or url.query):
+            raise ValueError
+        return _host_key(url.hostname)
+    except ValueError as exc:
+        raise TargetConfigError("Invalid remote Agent URL.") from exc
+
+
+def normalize_form_agent_url(value: str | None, droplet_host: str) -> str | None:
+    if not value:
+        return None
+    target = remote_agent_host(value)
+    # Old forms posted their loopback default. Blank selects the private transport.
+    if _local_host(target):
+        return None
+    if target != _host_key(droplet_host):
+        raise TargetConfigError("Agent URL must match the selected Droplet host.")
+    return value
+
+
 def _validate_droplet(config: TargetConfig) -> None:
     if not config.confirmed:
         raise TargetConfigError("droplet target requires confirmation.")
@@ -447,12 +531,17 @@ def _validate_droplet(config: TargetConfig) -> None:
     if not domain:
         raise TargetConfigError("droplet target requires domain.")
 
+    validate_remote_host(domain)
+    validate_remote_host(droplet_host)
+    agent_url = _optional_str(_target_field(config, "remote_agent_url"))
+    if agent_url:
+        agent_host = remote_agent_host(agent_url)
+        if _local_host(agent_host) or agent_host != _host_key(droplet_host):
+            raise TargetConfigError("Explicit Agent URL must match the selected Droplet host.")
     if not _is_posix_path_under(remote_capsule_dir, remote_kx_root):
         raise TargetConfigError("remote_capsule_dir must be inside remote_kx_root.")
 
-    ssh_port = int(_target_field(config, "ssh_port", 22) or 22)
-    if not 1 <= ssh_port <= 65535:
-        raise TargetConfigError("ssh_port must be between 1 and 65535.")
+    _ssh_port(_target_field(config, "ssh_port", 22))
 
 
 def _reject_droplet_fields(config: TargetConfig) -> None:
@@ -493,6 +582,9 @@ def _target_field(config: TargetConfig, key: str, default: Any = None) -> Any:
 def _is_posix_path_under(child: str, parent: str) -> bool:
     child_path = PurePosixPath(child)
     parent_path = PurePosixPath(parent)
+    if any(not p.is_absolute() or ".." in p.parts or "\\" in str(p)
+           for p in (child_path, parent_path)):
+        return False
 
     try:
         child_path.relative_to(parent_path)

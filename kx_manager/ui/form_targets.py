@@ -21,6 +21,9 @@ from kx_manager.defaults import (
 
 from kx_manager.services.targets import (
     DropletTargetConfig,
+    TargetConfigError,
+    normalize_form_agent_url,
+    validate_remote_host,
     TargetConfig,
     TargetMode,
     exposure_mode_for_target,
@@ -506,6 +509,16 @@ class DropletTargetForm:
             required=False,
         )
 
+        for field_name, host_value in (("domain", domain), ("droplet_host", droplet_host)):
+            try:
+                validate_remote_host(host_value)
+            except TargetConfigError as exc:
+                raise FormValidationError(str(exc), field=field_name) from exc
+        try:
+            remote_agent_url = normalize_form_agent_url(remote_agent_url, droplet_host)
+        except TargetConfigError as exc:
+            raise FormValidationError(str(exc), field="remote_agent_url") from exc
+
         form = cls(
             target_mode=target_mode,
             instance_id=_instance_id(normalized),
@@ -545,7 +558,7 @@ class DropletTargetForm:
             remote_agent_url=remote_agent_url,
             confirmed=confirmed,
             action=action,
-            host=droplet_host,
+            host=domain,
             runtime_root=remote_kx_root,
             capsule_dir=remote_capsule_dir,
             public_mode_enabled=True,
@@ -577,7 +590,7 @@ class DropletTargetForm:
             instance_id=self.instance_id,
             runtime_root=self.remote_kx_root,
             capsule_dir=self.remote_capsule_dir,
-            host=self.droplet_host,
+            host=self.domain,
             public_mode_expires_at=None,
             confirmed=self.confirmed,
             droplet_name=self.droplet_name,
@@ -601,7 +614,8 @@ class DropletTargetForm:
         payload["public_mode_enabled"] = True
         payload["public_mode_expires_at"] = None
 
-        payload["host"] = self.droplet_host
+        payload["host"] = self.domain
+        payload["public_host"] = self.domain
         payload["target_host"] = self.droplet_host
         payload["runtime_root"] = self.remote_kx_root
         payload["capsule_dir"] = self.remote_capsule_dir

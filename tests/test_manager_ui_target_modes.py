@@ -46,7 +46,7 @@ DROPLET_HOST = "203.0.113.10"
 DROPLET_DOMAIN = "app.example.com"
 DROPLET_DOMAIN_ALIAS = "demo.example.net"
 PUBLIC_HOST_ALIAS = "public.example.org"
-DIRECT_REMOTE_AGENT_URL = "https://agent.example.com/v1"
+DIRECT_REMOTE_AGENT_URL = f"https://{DROPLET_HOST}/v1"
 
 LOOPBACK_HOSTS: tuple[str, ...] = (
     "127.0.0.1",
@@ -729,3 +729,32 @@ def test_invalid_target_mode_rejected() -> None:
     )
 
     assert_invalid(invalid_config)
+@pytest.mark.parametrize("url", [
+    "https://agent.example.com/v1",
+    "https://user@203.0.113.10/v1",
+    "https://203.0.113.10:70000/v1",
+    "https://[::ffff:127.0.0.1]/v1",
+])
+def test_explicit_agent_address_matches_droplet_without_credentials(tmp_path: Path, url: str) -> None:
+    from kx_manager.services.targets import TargetConfigError
+
+    with pytest.raises(TargetConfigError):
+        validate_target_config(make_droplet_config(tmp_path, remote_agent_url=url))
+
+
+def test_remote_capsule_dir_must_not_escape_lexically(tmp_path: Path) -> None:
+    from kx_manager.services.targets import TargetConfigError
+
+    config = make_droplet_config(tmp_path, remote_capsule_dir=REMOTE_KX_ROOT + "/../outside")
+    with pytest.raises(TargetConfigError):
+        validate_target_config(config)
+
+
+def test_env_does_not_override_validated_host_with_legacy_extra(tmp_path: Path) -> None:
+    config = make_droplet_config(
+        tmp_path,
+        extra={"KX_TARGET_HOST": "localhost", "KX_DROPLET_REMOTE_AGENT_URL": "https://other.example/"},
+    )
+    env = target_env(config)
+    assert env["KX_TARGET_HOST"] == DROPLET_DOMAIN
+    assert "KX_DROPLET_REMOTE_AGENT_URL" not in env

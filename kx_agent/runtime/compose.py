@@ -1569,7 +1569,7 @@ def generate_runtime_compose(
     instance_id: str,
     capsule_id: str = DEFAULT_CAPSULE_ID,
     instance_root: str | Path | None = None,
-    host: str = "konnaxion.local",
+    host: str | None = None,
     host_aliases: Iterable[Any] | None = None,
     network_profile: NetworkProfile | str = DEFAULT_NETWORK_PROFILE,
     exposure_mode: ExposureMode | str = DEFAULT_EXPOSURE_MODE,
@@ -1582,6 +1582,11 @@ def generate_runtime_compose(
 
     profile_value = enum_value(network_profile)
     exposure_value = enum_value(exposure_mode)
+
+    if host is None:
+        if profile_value == NetworkProfile.PUBLIC_VPS.value:
+            raise ComposeRenderError("public_vps requires an explicit public host")
+        host = "konnaxion.local"
 
     inferred_public_mode = profile_value in {
         NetworkProfile.PUBLIC_TEMPORARY.value,
@@ -2105,6 +2110,19 @@ def _try_delegate_env_file_creation(options: ComposeRenderOptions) -> dict[str, 
     }
 
 
+def _frontend_env_values(options: ComposeRenderOptions) -> dict[str, str]:
+    """Build frontend.env from normalized render options without writing files."""
+    return {
+        "NEXT_PUBLIC_API_BASE": "/api",
+        "NEXT_PUBLIC_BACKEND_BASE": _public_base_url(options.host),
+        "NEXT_PUBLIC_KONNAXION_UNIVERSE_BASE_DOMAIN": options.host,
+        "NEXT_TELEMETRY_DISABLED": "1",
+        "NODE_OPTIONS": "--max-old-space-size=4096",
+        "KX_INSTANCE_ID": options.instance_id,
+        "KX_NETWORK_PROFILE": options.network_profile,
+    }
+
+
 def _write_minimal_instance_env_files(options: ComposeRenderOptions) -> dict[str, Any]:
     """Write minimal safe env files required by runtime containers and Security Gate."""
 
@@ -2175,15 +2193,7 @@ def _write_minimal_instance_env_files(options: ComposeRenderOptions) -> dict[str
         "KX_EXPOSURE_MODE": options.exposure_mode,
     }
 
-    frontend_env = {
-        "NEXT_PUBLIC_API_BASE": "/api",
-        "NEXT_PUBLIC_BACKEND_BASE": public_base_url,
-        "NEXT_PUBLIC_KONNAXION_UNIVERSE_BASE_DOMAIN": options.host,
-        "NEXT_TELEMETRY_DISABLED": "1",
-        "NODE_OPTIONS": "--max-old-space-size=4096",
-        "KX_INSTANCE_ID": options.instance_id,
-        "KX_NETWORK_PROFILE": options.network_profile,
-    }
+    frontend_env = _frontend_env_values(options)
 
     runtime_env = {
         **kx_env,

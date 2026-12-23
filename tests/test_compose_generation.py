@@ -117,6 +117,30 @@ PUBLIC_CUSTOM_DOMAIN_ALIASES = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _compose_tree(isolated_agent_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kx_agent.runtime import compose
+    from kx_agent.security import release_admission
+    from kx_shared import paths
+
+    root = isolated_agent_root
+    monkeypatch.setattr(compose, "assert_under_root", paths.assert_under_root)
+    monkeypatch.setattr(compose, "KONNAXION_ROOT", root)
+    monkeypatch.setattr(compose, "INSTANCES_ROOT", root / "instances")
+    monkeypatch.setattr(compose, "SHARED_CAPSULES_ROOT", root / "shared" / "capsules")
+    monkeypatch.setattr(release_admission, "_POLICY_DIR", root / "policy")
+
+
+def test_compose_still_rejects_outside_bind_mount(tmp_path: Path) -> None:
+    from kx_agent.runtime.compose import ComposeValidationError, validate_compose_spec
+
+    compose = _generate_compose(tmp_path)
+    volumes = compose["services"][DockerService.TRAEFIK.value].setdefault("volumes", [])
+    volumes.append({"type": "bind", "source": str(tmp_path.resolve() / "outside"), "target": "/outside"})
+    with pytest.raises(ComposeValidationError, match="forbidden host bind mount"):
+        validate_compose_spec(compose)
+
+
 def test_generate_runtime_compose_returns_canonical_mapping(tmp_path: Path) -> None:
     compose = _generate_compose(tmp_path)
 
@@ -614,8 +638,22 @@ def test_public_vps_frontend_environment_uses_public_backend_urls(
 
     combined = env_text + "\n" + serialized
 
-    assert f"NEXT_PUBLIC_API_BASE=https://{PUBLIC_TEST_HOST}/api" in combined
-    assert f"NEXT_PUBLIC_BACKEND_BASE=https://{PUBLIC_TEST_HOST}" in combined
+    from kx_agent.runtime.compose import ComposeRenderOptions, _frontend_env_values
+
+    assert "../env/frontend.env" in frontend["env_file"]
+    options = ComposeRenderOptions(
+        instance_id="demo-001", host=PUBLIC_TEST_HOST,
+        network_profile="public_vps", exposure_mode="public", public_mode_enabled=True,
+    )
+    values = _frontend_env_values(options.normalized())
+    # DOC-19 and _validate_env_host_values require the same-origin route.
+    assert values["NEXT_PUBLIC_API_BASE"] == "/api"
+    assert values["NEXT_PUBLIC_BACKEND_BASE"] == f"https://{PUBLIC_TEST_HOST}"
+    assert values["NEXT_PUBLIC_KONNAXION_UNIVERSE_BASE_DOMAIN"] == PUBLIC_TEST_HOST
+    for entry in frontend.get("environment", []):
+        key, _, value = entry.partition("=")
+        if key in values:
+            assert value == values[key]
     assert "NEXT_PUBLIC_API_BASE=https://127.0.0.1/api" not in combined
     assert "NEXT_PUBLIC_BACKEND_BASE=https://127.0.0.1" not in combined
     assert "NEXT_PUBLIC_API_BASE=http://localhost:8000/api" not in combined
@@ -635,11 +673,17 @@ def test_public_vps_django_environment_allows_public_host(tmp_path: Path) -> Non
     serialized = yaml.safe_dump(compose, sort_keys=False)
     combined = env_text + "\n" + serialized
 
-    assert "DJANGO_ALLOWED_HOSTS=" in combined
-    assert PUBLIC_TEST_HOST in combined
-    assert "localhost" in combined
-    assert "127.0.0.1" in combined
-    assert DockerService.DJANGO_API.value in combined
+    from kx_agent.runtime.compose import _django_allowed_hosts
+
+    assert "../env/django.env" in django["env_file"]
+    assert f"KX_HOST={PUBLIC_TEST_HOST}" in combined
+    expected = {"localhost", "127.0.0.1", PUBLIC_TEST_HOST, DockerService.DJANGO_API.value,
+                "kx-demo-001-django-api"}
+    allowed = _django_allowed_hosts(PUBLIC_TEST_HOST, instance_id="demo-001")
+    assert expected <= set(allowed.split(","))
+    for entry in django.get("environment", []):
+        if entry.startswith("DJANGO_ALLOWED_HOSTS="):
+            assert expected <= set(entry.partition("=")[2].split(","))
 
 
 def test_django_healthcheck_uses_socket_probe_not_wget_or_host_header(
@@ -681,6 +725,20 @@ def test_frontend_command_does_not_require_runtime_pnpm_or_corepack(
     serialized = yaml.safe_dump(frontend, sort_keys=False)
 
     combined = command_text + "\n" + serialized
+    if not command_text.strip():
+        # The image owns its runtime command. Inspect only the runner stage.
+        import ast
+
+        source = Path(__file__).resolve().parents[1] / "kx_builder" / "images.py"
+        tree = ast.parse(source.read_text(encoding="utf-8-sig"))
+        dockerfile = next(
+            ast.literal_eval(node.value) for node in tree.body
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+            and node.target.id == "FRONTEND_CAPSULE_DOCKERFILE"
+        )
+        runner = dockerfile.split(" AS runner", 1)[1]
+        assert 'CMD ["node", "node_modules/next/dist/bin/next", "start"' in runner
+        combined += "\n" + runner
 
     assert "next" in combined.lower()
     assert "0.0.0.0" in combined
@@ -742,7 +800,7 @@ def _generate_compose(
     kwargs: dict[str, Any] = {
         "instance_id": instance_id,
         "capsule_id": capsule_id,
-        "instance_root": tmp_path / "instances" / instance_id,
+        "instance_root": tmp_path.resolve() / "agent-runtime" / "instances" / instance_id,
         "network_profile": network_profile,
         "exposure_mode": exposure_mode,
         "public_mode_expires_at": public_mode_expires_at,
@@ -905,7 +963,26 @@ def _traefik_runtime_text(compose: MappingLike) -> str:
         }:
             chunks.append(yaml.safe_dump({key: value}, sort_keys=True))
 
-    chunks.append(yaml.safe_dump(compose, sort_keys=True))
+    # Routing is in the mounted file, not in unrelated container health checks.
+    # The latter deliberately use a loopback socket.
+    from kx_agent.runtime.compose import ComposeRenderOptions, render_runtime_files
+
+    environment = dict(item.split("=", 1) for item in traefik["environment"] if "=" in item)
+    dynamic_options = ComposeRenderOptions(
+        instance_id=environment["KX_INSTANCE_ID"],
+        capsule_id=environment["KX_CAPSULE_ID"],
+        host=environment["KX_HOST"],
+        host_aliases=tuple(filter(None, environment["KX_HOST_ALIASES"].split(","))),
+        network_profile=environment["KX_NETWORK_PROFILE"],
+        exposure_mode=environment["KX_EXPOSURE_MODE"],
+        public_mode_enabled=environment["KX_PUBLIC_MODE_ENABLED"] == "true",
+        public_mode_expires_at=environment["KX_PUBLIC_MODE_EXPIRES_AT"] or None,
+        ensure_env_files=False,
+    )
+    _, dynamic, rendered, spec = render_runtime_files(dynamic_options)
+    assert yaml.safe_load(dynamic) == spec
+    assert rendered["services"]["traefik"]["volumes"] == traefik["volumes"]
+    chunks.extend((yaml.safe_dump(traefik), dynamic))
 
     return "\n".join(chunks)
 
