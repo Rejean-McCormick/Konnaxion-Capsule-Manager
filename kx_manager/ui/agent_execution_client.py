@@ -1908,6 +1908,17 @@ def _public_host_aliases_from_payload(
 
     canonical = _clean_public_host(public_host)
     lower_host = canonical.lower()
+    # For this exact production target, retain operator aliases and the
+    # two explicitly authorized incident hosts. Do not apply these to another
+    # target; never infer arbitrary new aliases from catalog data.
+    from kx_manager.services.universe_public_routes import (
+        INCIDENT_WORLDS, PRODUCTION_DOMAIN, PRODUCTION_INSTANCE, PRODUCTION_UNIVERSE_ALIASES,
+    )
+    if lower_host == PRODUCTION_DOMAIN and payload.get("instance_id") == PRODUCTION_INSTANCE:
+        if raw_values:
+            raw_values.extend(f"{key}.{PRODUCTION_DOMAIN}" for key in INCIDENT_WORLDS)
+        else:
+            raw_values.extend(PRODUCTION_UNIVERSE_ALIASES)
     if (
         canonical
         and "." in canonical

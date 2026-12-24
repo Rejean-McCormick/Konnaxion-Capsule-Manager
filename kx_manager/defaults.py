@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 
 from kx_shared.konnaxion_constants import APP_VERSION, CAPSULE_EXTENSION
+from kx_manager.services.universe_public_routes import PRODUCTION_UNIVERSE_ALIASES
 
 
 DEFAULT_TARGET_MODE = "local"
@@ -127,7 +128,7 @@ DEFAULT_DROPLET_DOMAIN = _env_text(
 )
 DEFAULT_DROPLET_HOST_ALIASES = _env_text_any(
     ("KX_DROPLET_HOST_ALIASES", "KX_PUBLIC_HOST_ALIASES"),
-    "unesco.konnaxion.com,levis.konnaxion.com,kristal-farms.konnaxion.com,cuba-2026.konnaxion.com",
+    ",".join(PRODUCTION_UNIVERSE_ALIASES),
 )
 LEGACY_DEFAULT_DROPLET_DOMAINS = frozenset({"2.56.97.41.sslip.io"})
 DEFAULT_REMOTE_AGENT_URL = _env_text_any(("KX_DROPLET_AGENT_URL", "KX_REMOTE_AGENT_URL"), "")

@@ -1252,20 +1252,27 @@ def _run_publish_packaged_universes(
             "Final Agent instance health failed: " + str(health.get("message") or health)
         )
 
+    from kx_manager.services.universe_public_routes import (
+        PRODUCTION_DOMAIN, catalog_items, require_public_routes,
+    )
+
     public_universe_count: int | None = None
+    public_routes: list[dict[str, Any]] = []
     public_url = f"https://{domain}/api/control/universes/" if domain else ""
     if public_url:
         progress_callback("public", 97, "Checking public Universe catalog.")
-        response = httpx.get(public_url, follow_redirects=True, timeout=15.0)
+        response = httpx.get(public_url, follow_redirects=False, timeout=15.0)
         response.raise_for_status()
+        if response.status_code != 200:
+            raise RuntimeError("Public Universe catalog did not return HTTP 200.")
         body = response.json()
-        if isinstance(body, list):
-            public_universe_count = len(body)
-        elif isinstance(body, Mapping):
-            items = body.get("results") or body.get("universes") or body.get("items") or []
-            public_universe_count = len(items) if isinstance(items, list) else None
+        public_universe_count = len(catalog_items(body))
         if public_universe_count == 0 and int(published.get("universe_count") or 0) > 0:
             raise RuntimeError("Universe manifests were applied but the public catalog is still empty.")
+        if domain == PRODUCTION_DOMAIN:
+            progress_callback("public", 98, "Checking HTTPS and public Universe routes.")
+            public_routes = require_public_routes(domain, body, get=httpx.get)
+            append_job_log(job_id, f"public: {len(public_routes)} individual route probes passed")
 
     progress_callback("complete", 100, "Packaged Universes published successfully.")
     return {
@@ -1278,6 +1285,7 @@ def _run_publish_packaged_universes(
         "health": health,
         "public_url": public_url,
         "public_universe_count": public_universe_count,
+        "public_routes": public_routes,
     }
 
 

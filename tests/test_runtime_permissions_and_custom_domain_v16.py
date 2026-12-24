@@ -75,6 +75,8 @@ def test_existing_container_data_dirs_are_not_rechmodded(tmp_path: Path, monkeyp
 
 
 def test_remote_create_repairs_runtime_dirs_before_agent_post(monkeypatch) -> None:
+    monkeypatch.delenv("KX_DROPLET_HOST_ALIASES", raising=False)
+    monkeypatch.delenv("KX_PUBLIC_HOST_ALIASES", raising=False)
     order: list[str] = []
 
     def fake_prepare(self: Any, payload: Any, instance_id: str) -> dict[str, Any]:
@@ -86,7 +88,8 @@ def test_remote_create_repairs_runtime_dirs_before_agent_post(monkeypatch) -> No
         del self
         order.append("post:" + path)
         assert payload["host"] == "konnaxion.com"
-        assert payload["host_aliases"] == ["www.konnaxion.com"]
+        from kx_manager.services.universe_public_routes import PRODUCTION_UNIVERSE_ALIASES
+        assert payload["host_aliases"] == [*PRODUCTION_UNIVERSE_ALIASES, "www.konnaxion.com"]
         return {"ok": True, "message": "created"}
 
     monkeypatch.setattr(aec._AgentHttpExecutionClient, "_prepare_remote_instance_runtime_access", fake_prepare)
