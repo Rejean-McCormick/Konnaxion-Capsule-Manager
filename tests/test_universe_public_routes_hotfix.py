@@ -100,7 +100,13 @@ class PublicRoutesTests(unittest.TestCase):
         class FakeAgent:
             def __init__(self, **kw): pass
             def check_droplet_agent(self, **kw): return {"ok": True}
-            def _post(self, path, payload): return {"ok": True}
+            def _post(self, path, payload):
+                if path == "/instances/backup":
+                    doc = dict(instance_id=PRODUCTION_INSTANCE, backup_class="pre_update",
+                               backup_id="konnaxion-prod_20261224_120000_pre_update", backup_status="verified")
+                    return {"ok": True, "data": {**doc, "verified":True,
+                            "verification":{**doc,"accepted":True,"status":"PASS","verified_at":"2026-12-24T12:01:00Z"}}}
+                return {"ok": True}
 
         phases = []
         def fail_route(request):
@@ -109,7 +115,18 @@ class PublicRoutesTests(unittest.TestCase):
             if request.url.host == "fakeplant.konnaxion.com":
                 raise httpx.ConnectError("TLS")
             return self.fake_http(request)
+        def fetch(url, *, redirect=False):
+            if url == "https://konnaxion.com/api/control/worlds/":
+                return "application/json", b"[]"
+            if "fakeplant.konnaxion.com" in url:
+                raise OSError("TLS")
+            if "/api/control/universes/" in url:
+                return "application/json", b'{"key":"konvergence-koali","visibility":"public","status":"active"}'
+            return "text/html",b"<html>ok</html>"
+        from kx_manager.services import public_inventory
+        original_audit = public_inventory.audit_public_inventory
         with httpx.Client(transport=httpx.MockTransport(fail_route)) as client, \
+             patch.object(public_inventory, "audit_public_inventory", side_effect=lambda **kw:original_audit(fetch=fetch,**kw)), \
              patch.object(aec, "_AgentHttpExecutionClient", FakeAgent), \
              patch.object(jobs, "_publish_packaged_universes", return_value={"ok": True, "universe_count": 7}), \
              patch.object(jobs, "append_job_log"), \

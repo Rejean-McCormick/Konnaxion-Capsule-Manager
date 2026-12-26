@@ -216,8 +216,11 @@ class _AgentHttpExecutionClient:
             DEFAULT_SSH_AGENT_ATTEMPTS,
         )
 
-        # Update is not idempotent. A lost response does not prove it failed.
-        if normalized_method == "POST" and normalized_path in {"/instances/update", "/instances/start", "/capsules/import"}:
+        # A lost POST response is not proof that the operation failed. Only
+        # explicitly read-only query endpoints may be repeated over SSH.
+        read_only_posts = {"/instances/status", "/instances/health", "/instances/logs", "/instances/release-running"}
+        uncertain_mutation = normalized_method == "POST" and normalized_path not in read_only_posts
+        if uncertain_mutation:
             max_attempts = 1
 
         for attempt in range(1, max_attempts + 1):
@@ -255,7 +258,9 @@ class _AgentHttpExecutionClient:
         data["ssh_retries"] = last_result.get("ssh_retries", 0)
         data["curl_timeout_seconds"] = curl_timeout_seconds
         data["ssh_timeout_seconds"] = ssh_timeout_seconds
-
+        if uncertain_mutation and not data.get("ok") and _ssh_result_is_retryable(last_result):
+            data["operation_state_uncertain"] = True
+            data["message"] = "Remote operation outcome uncertain; reconcile native state before any retry."
         return data
 
     # ------------------------------------------------------------------
@@ -1485,7 +1490,7 @@ def _response_payload(response: httpx.Response) -> dict[str, Any]:
     data.setdefault("status_code", response.status_code)
 
     if response.is_error:
-        data.setdefault("ok", False)
+        data["ok"] = False
         data.setdefault("message", data.get("detail") or response.text)
     else:
         data.setdefault("ok", True)
@@ -1523,7 +1528,7 @@ def _agent_response_from_ssh_result(
 
         if isinstance(parsed, Mapping):
             data.update(dict(parsed))
-            data.setdefault("ok", bool(result.get("ok", False)))
+            data["ok"] = bool(result.get("ok", False)) and parsed.get("ok", True) is True
 
             # curl --fail-with-body exits non-zero for 4xx/5xx responses.
             # In that case the SSH wrapper starts with the generic message

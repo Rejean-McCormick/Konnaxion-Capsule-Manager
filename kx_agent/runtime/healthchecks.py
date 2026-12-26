@@ -880,6 +880,18 @@ def classify_http_route_response(
         "body_sample": body_sample[:256],
     }
 
+    normalized = normalize_headers(headers)
+    server = normalized.get("server", "").lower()
+    html = body_sample.lower()
+    # A generic HTTP response does not establish that the intended router
+    # reached its application. Detect unambiguous wrong-service signatures.
+    next_frontend = ("next.js" in normalized.get("x-powered-by", "").lower()
+                     or "/_next/static/" in html or "koa-facet-workspace" in html)
+    django_backend = "uvicorn" in server or "backend/konnaxion/templates/" in html
+    if ((expected_service in (DockerService.DJANGO_API.value, DockerService.MEDIA_NGINX.value) and next_frontend)
+            or (expected_service in (DockerService.FRONTEND_NEXT.value, DockerService.MEDIA_NGINX.value) and django_backend)):
+        return timed_result(started, name=f"http:{route_path}", status=HealthStatus.FAIL,
+                            message="HTTP response identifies a different runtime service.", details=details)
     if 200 <= status_code < 400:
         return timed_result(
             started,

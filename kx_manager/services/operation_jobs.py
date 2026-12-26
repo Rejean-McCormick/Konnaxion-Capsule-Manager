@@ -1222,10 +1222,8 @@ def _run_publish_packaged_universes(
             "verify_after_create": True,
         },
     )
-    if not _result_ok(backup):
-        raise RuntimeError(
-            "Pre-publication backup failed: " + str(backup.get("message") or backup)
-        )
+    from kx_manager.services.backup_receipt import require_verified_backup
+    require_verified_backup(backup, instance_id, "pre_update")
 
     progress_callback("universes", 30, "Applying packaged Universe manifests.")
     published = _publish_packaged_universes(
@@ -1253,7 +1251,7 @@ def _run_publish_packaged_universes(
         )
 
     from kx_manager.services.universe_public_routes import (
-        PRODUCTION_DOMAIN, catalog_items, require_public_routes,
+        PRODUCTION_DOMAIN, catalog_items,
     )
 
     public_universe_count: int | None = None
@@ -1271,7 +1269,12 @@ def _run_publish_packaged_universes(
             raise RuntimeError("Universe manifests were applied but the public catalog is still empty.")
         if domain == PRODUCTION_DOMAIN:
             progress_callback("public", 98, "Checking HTTPS and public Universe routes.")
-            public_routes = require_public_routes(domain, body, get=httpx.get)
+            from kx_manager.services.public_inventory import audit_public_inventory
+            inventory = audit_public_inventory(universes=body)
+            public_routes = inventory["checks"]
+            failures = [f"{r['url']} [{r.get('error','failed')}]" for r in public_routes if not r["ok"]]
+            if not inventory["ok"]:
+                raise RuntimeError("Public routes not ready; manifests may already be applied. Do not republish blindly. " + "; ".join(failures))
             append_job_log(job_id, f"public: {len(public_routes)} individual route probes passed")
 
     progress_callback("complete", 100, "Packaged Universes published successfully.")
