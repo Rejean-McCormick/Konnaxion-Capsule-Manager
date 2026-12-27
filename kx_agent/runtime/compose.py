@@ -1771,14 +1771,38 @@ def render_runtime_files(options: ComposeRenderOptions) -> tuple[str, str, dict[
 
     options = options.normalized()
     compose_spec = render_compose_spec(options)
+    cert_resolver = (
+        options.traefik_acme_resolver if traefik_acme_enabled(options) else None
+    )
     traefik_spec = render_traefik_dynamic_config(
         options.host,
         instance_id=options.instance_id,
         host_aliases=options.host_aliases,
-        cert_resolver=(
-            options.traefik_acme_resolver if traefik_acme_enabled(options) else None
-        ),
+        cert_resolver=cert_resolver,
     )
+
+    # The optional, host-owned UCKK contract is not accepted from API params,
+    # aliases or a previous generated YAML. Never expose it on private profiles.
+    from kx_agent.runtime.edge_integrations import (
+        EdgeIntegrationError,
+        add_uckk_routes,
+        uckk_enabled,
+    )
+
+    if (
+        options.network_profile == NetworkProfile.PUBLIC_VPS.value
+        and options.exposure_mode == ExposureMode.PUBLIC.value
+        and options.bind_https
+    ):
+        try:
+            if uckk_enabled(options.instance_id):
+                add_uckk_routes(
+                    traefik_spec,
+                    native_hosts=(options.host, *options.host_aliases),
+                    cert_resolver=cert_resolver,
+                )
+        except EdgeIntegrationError as exc:
+            raise ComposeRenderError(str(exc)) from exc
     return yaml_dump(compose_spec), yaml_dump(traefik_spec), compose_spec, traefik_spec
 
 
@@ -1786,6 +1810,7 @@ def write_runtime_compose(options: ComposeRenderOptions) -> ComposeWriteResult:
     """Render and write docker-compose.runtime.yml and traefik-dynamic.yml."""
 
     options = options.normalized()
+    compose_yaml, traefik_yaml, compose_spec, _traefik_spec = render_runtime_files(options)
 
     ensure_dir(instance_state_dir(options.instance_id))
     _ensure_runtime_dirs(options)
@@ -1802,8 +1827,6 @@ def write_runtime_compose(options: ComposeRenderOptions) -> ComposeWriteResult:
             raise ComposeRenderError(
                 str(env_result.get("message") or "failed to ensure instance env files")
             )
-
-    compose_yaml, traefik_yaml, compose_spec, _traefik_spec = render_runtime_files(options)
 
     compose_path = atomic_write_text(instance_compose_file(options.instance_id), compose_yaml)
     traefik_path = atomic_write_text(traefik_dynamic_file(options.instance_id), traefik_yaml)
