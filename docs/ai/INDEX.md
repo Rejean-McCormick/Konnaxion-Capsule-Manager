@@ -68,3 +68,16 @@ Read [DOC-09_Konnaxion_Backup_Restore_Rollback.md](../DOC-09_Konnaxion_Backup_Re
 ## Jalon actuel 21 décembre 2026
 
 [GO LIVE natif V6.6A](../NATIVE_GO_LIVE_V66A.md) : priorité pour reprendre les capsules autonomes. Qualification Docker 26 locale réussie; aucune admission production.
+
+## Routage UCKK — incident résolu le 27 décembre 2026
+
+Lire [le contrat UCKK et le relevé de résolution](../UCKK_EDGE_INTEGRATION_2026-12-26.md)
+avant de modifier le générateur Traefik, le profil réseau ou le routage
+du VPS `konnaxion-prod`. Le correctif `d184fd7` et l'UPDATE AGENT ont
+été intégrés; l'opt-in root-owned est actif et les trois redirections UCKK
+ont été vérifiées en HTTPS (HTTP 307), sans GO LIVE ni republication Moodle.
+Préserver l'autorité du générateur et ne jamais effacer ou réimporter
+aveuglément des routes externes. La prochaine régénération réelle doit
+être vérifiée lors d'une opération native autorisée; EKOLE est un sujet
+distinct non qualifié. Aucune modification du PEP ni preuve d'admission
+de release ne résulte de cette reprise de routage.

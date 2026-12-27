@@ -190,7 +190,7 @@ Traefik static args must include:
 
 ### 5.1 Host rule contract
 
-For every HTTP router, the Agent must render a host rule from:
+For every native Konnaxion HTTP router, the Agent must render a host rule from:
 
 ```text
 KX_HOST
@@ -214,9 +214,40 @@ The Agent must render an equivalent Traefik rule:
 Host(`konnxion.com`) || Host(`www.konnxion.com`) || Host(`138.197.174.76.sslip.io`)
 ```
 
-All routers must use the same host rule.
+All native Konnaxion routers must use the same host rule. The explicit,
+instance-bound UCKK edge integration below is a narrowly scoped exception.
 
 The Agent must never render a public VPS router with only an old fallback hostname when a custom domain has been selected by the Manager.
+
+### 5.2 Persistent UCKK edge integration (2026-12-27)
+
+The Agent's deterministic Traefik renderer owns the generated native
+routing file. External publisher edits alone are not durable across
+regeneration. The existing UCKK integration is explicitly supported by
+`kx_agent/runtime/edge_integrations.py`. It is disabled by default and
+enabled only by a protected, root-owned host policy at
+`/etc/konnaxion/edge-integrations/konnaxion-prod.json`, on Linux for
+the exact `konnaxion-prod` instance with `public_vps`, `public` exposure
+and HTTPS enabled.
+
+The allowlist is fixed: `uckk.org` reaches the existing `uckk-web:8080`
+service on the shared public Docker network; the root landing and the
+`ucc.uckk.org` and `math.uckk.org` root aliases use non-permanent HTTPS
+redirects to canonical UCKK pages. Native routes, TLS resolver and
+security headers remain unchanged. Host collisions and a malformed or
+untrusted policy fail closed before the generated controls are written.
+No added Compose service, new published port, arbitrary target URL or
+caller-provided routing rule is admitted.
+
+A Traefik file bind mount may see an old inode after an atomic replacement.
+Verify both the generated and actually mounted files after an authorized
+runtime operation. Do not replace a live runtime file indiscriminately,
+re-publish Moodle, or retry an uncertain activation for a routing-only
+incident. See [the UCKK contract and observed incident resolution](UCKK_EDGE_INTEGRATION_2026-12-26.md).
+The 27 December routing-only repair was explicitly operator-authorized;
+it was not a release admission or a generic manual deployment method.
+Other external applications (including EKOLE) require a separate approved
+contract; do not import arbitrary previous YAML into the generator.
 
 ---
 
