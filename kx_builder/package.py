@@ -37,6 +37,13 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from kx_builder.build_guard import (
+    BuildInputError,
+    require_frontend_lock,
+    require_worlds_lock,
+    scoped_image_tags,
+)
+
 from kx_shared.konnaxion_constants import (
     CAPSULE_EXTENSION,
     CAPSULE_FILENAME_PATTERN,
@@ -1831,7 +1838,7 @@ def _write_compose_file(staging_dir: Path, source_dir: Path, *, capsule_id: str)
     return output
 
 
-def _default_manifest_images(*, app_version: str) -> list[dict[str, str]]:
+def _default_manifest_images(*, app_version: str, image_tags: Mapping[str, str] | None = None) -> list[dict[str, str]]:
     """Return canonical runtime images declared in manifest.yaml."""
 
     services = (
@@ -1851,7 +1858,7 @@ def _default_manifest_images(*, app_version: str) -> list[dict[str, str]]:
             {
                 "service": service,
                 "archive": f"images/{service}.oci.tar",
-                "image": CANONICAL_IMAGE_TAGS[service].format(app_version=app_version),
+                "image": (image_tags[service] if image_tags is not None else CANONICAL_IMAGE_TAGS[service].format(app_version=app_version)),
             }
         )
 
@@ -2207,6 +2214,7 @@ def _stage_worlds_distribution_dependency(source_dir: Path, backend_context: Pat
 def _write_frontend_capsule_dockerfile(context_dir: Path) -> Path:
     """Write the production frontend Dockerfile used by capsule builds."""
 
+    lock = require_frontend_lock(context_dir)
     dockerfile = context_dir / "Dockerfile.capsule"
     dockerfile.write_text(
         "\n".join(
@@ -2214,11 +2222,13 @@ def _write_frontend_capsule_dockerfile(context_dir: Path) -> Path:
                 "FROM node:20-alpine AS builder",
                 "WORKDIR /app",
                 "RUN corepack enable",
-                "COPY package.json pnpm-lock.yaml* ./",
-                "RUN pnpm install --no-frozen-lockfile",
+                "COPY package.json pnpm-lock.yaml ./",
+                f"RUN test \"$(pnpm --version)\" = \"{lock['pnpm_version']}\"",
+                "RUN pnpm install --frozen-lockfile",
                 "COPY . .",
                 "ENV NODE_ENV=production",
                 "ENV NODE_OPTIONS=--max-old-space-size=4096",
+                "ENV NEXT_TELEMETRY_DISABLED=1",
                 "RUN pnpm build",
                 "FROM node:20-alpine AS runner",
                 "WORKDIR /app",
@@ -2229,6 +2239,7 @@ def _write_frontend_capsule_dockerfile(context_dir: Path) -> Path:
                 "COPY --from=builder /app/package.json ./package.json",
                 "COPY --from=builder /app/node_modules ./node_modules",
                 "COPY --from=builder /app/.next ./.next",
+                "RUN rm -rf ./.next/cache",
                 "COPY --from=builder /app/public ./public",
                 "COPY --from=builder /app/next.config.* ./",
                 "COPY --from=builder /app/env.mjs ./env.mjs",
@@ -2417,6 +2428,8 @@ def _export_runtime_image_archives(
     staging_dir: Path,
     *,
     capsule_id: str,
+    image_tags: Mapping[str, str],
+    frontend_lock: Mapping[str, str],
 ) -> list[dict[str, Any]]:
     """Build/export canonical runtime image archives into staging/images.
 
@@ -2426,15 +2439,19 @@ def _export_runtime_image_archives(
     generated test output cannot corrupt image contents.
     """
 
-    app_version, _param_version = _builder_versions()
     images_dir = staging_dir / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
 
     backend_source = _discover_backend_source(source_dir)
     frontend_source = _discover_frontend_source(source_dir)
 
-    django_image = CANONICAL_IMAGE_TAGS["django-api"].format(app_version=app_version)
-    frontend_image = CANONICAL_IMAGE_TAGS["frontend-next"].format(app_version=app_version)
+    django_image = image_tags["django-api"]
+    frontend_image = image_tags["frontend-next"]
+    # No source build can retag the current product images.
+    if (_docker_image_exists(django_image) or _docker_image_exists(frontend_image)):
+        raise PackageError("Fresh build-scoped image tag already exists; refuse overwrite.")
+    if require_frontend_lock(frontend_source) != dict(frontend_lock):
+        raise PackageError("Frontend lock changed after source preflight.")
 
     _build_progress_event("backend-image", 20, "Preparing backend Docker build context.")
     with tempfile.TemporaryDirectory(prefix="kxcap-image-build-") as tmp_dir:
@@ -2442,7 +2459,12 @@ def _export_runtime_image_archives(
 
         backend_context = tmp_root / "backend"
         _copy_source_tree_for_docker_context(backend_source, backend_context)
-        _stage_worlds_distribution_dependency(source_dir, backend_context)
+        staged_worlds = _stage_worlds_distribution_dependency(source_dir, backend_context)
+        try:
+            worlds_lock = require_worlds_lock(source_dir, staged_worlds)
+        except (BuildInputError, OSError, ValueError, KeyError, TypeError) as exc:
+            raise PackageError("Worlds source lock check failed.") from exc
+        _write_json_file(staging_dir / "metadata" / "worlds-source-lock.json", worlds_lock)
         _validate_backend_context(backend_context)
 
         backend_dockerfile = backend_context / "compose" / "production" / "django" / "Dockerfile"
@@ -2452,6 +2474,15 @@ def _export_runtime_image_archives(
                 f"{backend_source / 'compose' / 'production' / 'django' / 'Dockerfile'}"
             )
 
+        _build_progress_event("frontend-image", 20, "Preparing frontend Docker build context.")
+        frontend_context = tmp_root / "frontend"
+        _copy_source_tree_for_docker_context(frontend_source, frontend_context)
+        if require_frontend_lock(frontend_context) != dict(frontend_lock):
+            raise PackageError("Staged frontend lock differs from reviewed input.")
+        frontend_dockerfile = _write_frontend_capsule_dockerfile(frontend_context)
+        if not (frontend_context / "env.mjs").is_file():
+            raise PackageError("Frontend env.mjs is required by next.config and is missing.")
+
         _build_progress_event("backend-image", 25, "Building django-api Docker image.")
         _docker_build_image(
             context_dir=backend_context,
@@ -2459,13 +2490,6 @@ def _export_runtime_image_archives(
             image=django_image,
             action="build django-api image",
         )
-
-        _build_progress_event("frontend-image", 45, "Preparing frontend Docker build context.")
-        frontend_context = tmp_root / "frontend"
-        _copy_source_tree_for_docker_context(frontend_source, frontend_context)
-        frontend_dockerfile = _write_frontend_capsule_dockerfile(frontend_context)
-        if not (frontend_context / "env.mjs").is_file():
-            raise PackageError("Frontend env.mjs is required by next.config and is missing.")
 
         _build_progress_event("frontend-image", 50, "Building frontend-next Docker image.")
         _docker_build_image(
@@ -2477,18 +2501,18 @@ def _export_runtime_image_archives(
 
     _build_progress_event("runtime-images", 65, "Checking external runtime images.")
     for service in sorted(EXTERNAL_RUNTIME_SERVICES):
-        image = CANONICAL_IMAGE_TAGS[service].format(app_version=app_version)
+        image = image_tags[service]
         _docker_pull_image(image)
 
     image_specs = [
         ("frontend-next", frontend_image, images_dir / "frontend-next.oci.tar"),
         ("django-api", django_image, images_dir / "django-api.oci.tar"),
-        ("traefik", CANONICAL_IMAGE_TAGS["traefik"].format(app_version=app_version), images_dir / "traefik.oci.tar"),
-        ("postgres", CANONICAL_IMAGE_TAGS["postgres"].format(app_version=app_version), images_dir / "postgres.oci.tar"),
-        ("redis", CANONICAL_IMAGE_TAGS["redis"].format(app_version=app_version), images_dir / "redis.oci.tar"),
+        ("traefik", image_tags["traefik"], images_dir / "traefik.oci.tar"),
+        ("postgres", image_tags["postgres"], images_dir / "postgres.oci.tar"),
+        ("redis", image_tags["redis"], images_dir / "redis.oci.tar"),
         ("celeryworker", django_image, images_dir / "celeryworker.oci.tar"),
         ("celerybeat", django_image, images_dir / "celerybeat.oci.tar"),
-        ("media-nginx", CANONICAL_IMAGE_TAGS["media-nginx"].format(app_version=app_version), images_dir / "media-nginx.oci.tar"),
+        ("media-nginx", image_tags["media-nginx"], images_dir / "media-nginx.oci.tar"),
     ]
 
     exported: list[dict[str, Any]] = []
@@ -2537,6 +2561,7 @@ def _write_manifest_file(
     capsule_version: str,
     profile: str,
     sign: bool,
+    image_tags: Mapping[str, str] | None = None,
 ) -> Path:
     """Write the canonical capsule manifest as actual YAML."""
 
@@ -2566,7 +2591,7 @@ def _write_manifest_file(
             "compose_file": COMPOSE_FILENAME,
             "images_dir": "images",
             "image_metadata": IMAGE_METADATA_FILENAME,
-            "images": _default_manifest_images(app_version=app_version),
+            "images": _default_manifest_images(app_version=app_version, image_tags=image_tags),
         },
     }
 
@@ -2925,6 +2950,16 @@ def _stage_capsule_from_source(
 ) -> Path:
     """Create a canonical capsule staging directory from a normal source tree."""
 
+    # Source builds receive a fresh identity; prepared capsule packaging and
+    # existing release verification retain their existing contracts.
+    app_version, _ = _builder_versions()
+    image_tags = scoped_image_tags(CANONICAL_IMAGE_TAGS, app_version, capsule_id) if build_images else None
+    frontend_lock = None
+    if build_images:
+        try:
+            frontend_lock = require_frontend_lock(_discover_frontend_source(source_dir))
+        except BuildInputError as exc:
+            raise PackageError(str(exc)) from exc
     _build_progress_event("staging", 10, "Creating capsule staging metadata and profiles.")
     _write_default_capsule_dirs(staging_dir)
     _write_compose_file(staging_dir, source_dir, capsule_id=capsule_id)
@@ -2936,8 +2971,8 @@ def _stage_capsule_from_source(
         capsule_version=capsule_version,
         profile=profile,
         sign=sign,
+        image_tags=image_tags,
     )
-    app_version, _ = _builder_versions()
     _write_artifact_descriptor_file(
         staging_dir,
         source_dir,
@@ -2951,10 +2986,14 @@ def _stage_capsule_from_source(
 
     exported_images: list[dict[str, Any]] = []
     if build_images:
+        if image_tags is None or frontend_lock is None:
+            raise PackageError("Missing source build identity or frontend lock.")
         exported_images = _export_runtime_image_archives(
             source_dir,
             staging_dir,
             capsule_id=capsule_id,
+            image_tags=image_tags,
+            frontend_lock=frontend_lock,
         )
     else:
         _write_images_metadata(staging_dir, exported_images)
@@ -2977,6 +3016,9 @@ def _stage_capsule_from_source(
             "images_exported": bool(exported_images),
             "image_count": len(exported_images),
             "required_image_count": len(REQUIRED_IMAGE_ARCHIVES),
+            "frontend_lock_inputs": frontend_lock,
+            "reproducible_dependency_lock_verified": False,
+            "owner_build_provenance_qualified": False,
         },
     )
 
