@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -36,6 +37,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+
+from kx_builder.locked_inputs import (load_locked_inputs, check_source_inputs, stage_backend, stage_frontend, load_resume_plan, validate_frontend_lock_urls)
 
 from kx_builder.build_guard import (
     BuildInputError,
@@ -1865,9 +1868,37 @@ def _default_manifest_images(*, app_version: str, image_tags: Mapping[str, str] 
     return result
 
 
+# One reviewed public-facing template, not a credential file. The raw owner
+# snapshot digest is mandatory; the broad secret-like filename rule stays intact.
+_P006_AUTH_TEMPLATE_REL = "konnaxion/templates/account/base_manage_password.html"
+_P006_AUTH_TEMPLATE_SHA256 = "fde5e1f50416ff22132faab13fe8b88a605e3ddc804837c185761c6163517953"
+
+
+def _reviewed_auth_template(source: Path, directory: str, name: str) -> bool:
+    candidate = Path(directory) / name
+    if source.name != "backend" or candidate.relative_to(source).as_posix() != _P006_AUTH_TEMPLATE_REL:
+        return False
+    if not (source / "manage.py").is_file() or not (source / "compose/production/django/Dockerfile").is_file():
+        return False
+    for entry in (candidate, *candidate.parents):
+        info = entry.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise PackageError("Reviewed authentication template must not be linked.")
+        if entry == source:
+            break
+    info = candidate.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4096 or not candidate.resolve().is_relative_to(source.resolve()):
+        raise PackageError("Reviewed authentication template must be a bounded regular source file.")
+    raw = candidate.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != _P006_AUTH_TEMPLATE_SHA256 or any(p.search(raw) for p in FORBIDDEN_TEXT_PATTERNS):
+        raise PackageError("Reviewed authentication template changed; owner review required.")
+    return True
+
+
 def _copy_source_tree_for_docker_context(source: Path, destination: Path) -> None:
     """Copy a source tree into a clean temporary Docker build context."""
 
+    source = source.absolute()
     if destination.exists():
         shutil.rmtree(destination)
 
@@ -1914,7 +1945,8 @@ def _copy_source_tree_for_docker_context(source: Path, destination: Path) -> Non
                 ignored.add(name)
                 continue
             if any(pattern.fullmatch(name) for pattern in FORBIDDEN_FILENAME_PATTERNS):
-                ignored.add(name)
+                if not _reviewed_auth_template(source, _dir, name):
+                    ignored.add(name)
         return ignored
 
     shutil.copytree(source, destination, ignore=ignore)
@@ -2320,11 +2352,14 @@ def _docker_build_image(
     dockerfile: Path,
     image: str,
     action: str,
+    locked_network: str | None = None,
 ) -> None:
+    options = ("--pull=false", "--platform", "linux/amd64", "--network", locked_network) if locked_network else ()
     _run_docker_command(
         (
             "docker",
             "build",
+            *options,
             "--file",
             str(dockerfile),
             "--tag",
@@ -2423,6 +2458,23 @@ def _write_images_metadata(
     return root_metadata
 
 
+def _inspect_resume_identity(image: str, pin: Mapping[str, str], manifest_hash: str) -> str:
+    general = _run_docker_command(
+        ("docker", "image", "inspect", image, "--format", "{{.Id}}"),
+        action=f"verify resume general identity {image}", timeout_seconds=30,
+    ).stdout.strip()
+    platform = json.loads(_run_docker_command(
+        ("docker", "image", "inspect", "--platform", "linux/amd64", image, "--format", "{{json .}}"),
+        action=f"verify resume AMD64 identity {image}", timeout_seconds=30,
+    ).stdout)
+    if general != pin["general_id"] or platform.get("Id") != pin["amd64_id"] or platform.get("Architecture") != "amd64" or platform.get("Os") != "linux":
+        raise PackageError(f"Resume image identity changed: {image}")
+    if image.startswith(("konnaxion/django-api:", "konnaxion/frontend-next:")):
+        if ((platform.get("Config") or {}).get("Labels") or {}).get("org.konnaxion.p006.locked-inputs") != manifest_hash:
+            raise PackageError(f"Resume image lock label changed: {image}")
+    return platform["Id"]
+
+
 def _export_runtime_image_archives(
     source_dir: Path,
     staging_dir: Path,
@@ -2439,6 +2491,36 @@ def _export_runtime_image_archives(
     generated test output cannot corrupt image contents.
     """
 
+    locked = load_locked_inputs()
+    resume = load_resume_plan()
+    external_platform_ids = {}
+    if resume is not None:
+        if locked is None:
+            raise PackageError("Resume requires exact locked inputs.")
+        plan, plan_hash = resume
+        if dict(image_tags) != plan["image_tags"] or locked[2] != plan["locked_manifest_sha256"]:
+            raise PackageError("Resume plan differs from manifest or service tags.")
+        if any(plan["images"][ref]["general_id"] != pin for ref, pin in locked[1]["external_images"].items()):
+            raise PackageError("Resume external identity differs from locked input.")
+        for ref, pin in plan["images"].items():
+            _inspect_resume_identity(ref, pin, locked[2])
+    if locked is not None:
+        _, locked_manifest, manifest_hash = locked
+        for ref, expected in [
+            *((v["repo_digest"], v["id"]) for v in locked_manifest["bases"].values()),
+            *locked_manifest["external_images"].items(),
+        ]:
+            actual = _run_docker_command(("docker", "image", "inspect", ref, "--format", "{{.Id}}"), action="check locked local image", timeout_seconds=30).stdout.strip()
+            if actual != expected:
+                raise PackageError("Locked local image identity changed.")
+        for ref in locked_manifest["external_images"]:
+            external_platform_ids[ref] = (
+                plan["images"][ref]["amd64_id"] if resume is not None else
+                _run_docker_command(("docker", "image", "inspect", "--platform", "linux/amd64", ref, "--format", "{{.Id}}"),
+                                    action=f"pin AMD64 runtime image {ref}", timeout_seconds=30).stdout.strip()
+            )
+            if not re.fullmatch(r"sha256:[a-f0-9]{64}", external_platform_ids[ref]):
+                raise PackageError("Invalid platform image identity.")
     images_dir = staging_dir / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2448,7 +2530,7 @@ def _export_runtime_image_archives(
     django_image = image_tags["django-api"]
     frontend_image = image_tags["frontend-next"]
     # No source build can retag the current product images.
-    if (_docker_image_exists(django_image) or _docker_image_exists(frontend_image)):
+    if resume is None and (_docker_image_exists(django_image) or _docker_image_exists(frontend_image)):
         raise PackageError("Fresh build-scoped image tag already exists; refuse overwrite.")
     if require_frontend_lock(frontend_source) != dict(frontend_lock):
         raise PackageError("Frontend lock changed after source preflight.")
@@ -2479,30 +2561,52 @@ def _export_runtime_image_archives(
         _copy_source_tree_for_docker_context(frontend_source, frontend_context)
         if require_frontend_lock(frontend_context) != dict(frontend_lock):
             raise PackageError("Staged frontend lock differs from reviewed input.")
-        frontend_dockerfile = _write_frontend_capsule_dockerfile(frontend_context)
+        if locked is None:
+            frontend_dockerfile = _write_frontend_capsule_dockerfile(frontend_context)
+        else:
+            locked_root, locked_manifest, manifest_hash = locked
+            check_source_inputs(source_dir, worlds_lock, locked_manifest)
+            if resume is not None:
+                validate_frontend_lock_urls((frontend_context / "pnpm-lock.yaml").read_text(encoding="utf-8"))
+            if resume is None:
+                # Keep the authoritative original requirements metadata. The owner wheel
+                # has been built and verified separately; do not rebuild vendor sources.
+                shutil.copyfile(backend_source / "requirements/production.txt", backend_context / "requirements/production.txt")
+                backend_context, backend_dockerfile = stage_backend(backend_context, backend_dockerfile, locked_root, locked_manifest, manifest_hash, tmp_root)
+                frontend_dockerfile = stage_frontend(frontend_context, frontend_lock, locked_manifest, manifest_hash)
         if not (frontend_context / "env.mjs").is_file():
             raise PackageError("Frontend env.mjs is required by next.config and is missing.")
 
-        _build_progress_event("backend-image", 25, "Building django-api Docker image.")
-        _docker_build_image(
-            context_dir=backend_context,
-            dockerfile=backend_dockerfile,
-            image=django_image,
-            action="build django-api image",
-        )
+        if resume is not None:
+            _build_progress_event("resume-images", 60, "Reusing exact previously built application images; no Docker build or pull.")
+        else:
+            _build_progress_event("backend-image", 25, "Building django-api Docker image.")
+            _docker_build_image(
+                context_dir=backend_context,
+                dockerfile=backend_dockerfile,
+                image=django_image,
+                action="build django-api image",
+                **({"locked_network": "none"} if locked is not None else {}),
+            )
 
-        _build_progress_event("frontend-image", 50, "Building frontend-next Docker image.")
-        _docker_build_image(
-            context_dir=frontend_context,
-            dockerfile=frontend_dockerfile,
-            image=frontend_image,
-            action="build frontend-next image",
-        )
+            _build_progress_event("frontend-image", 50, "Building frontend-next Docker image.")
+            _docker_build_image(
+                context_dir=frontend_context,
+                dockerfile=frontend_dockerfile,
+                image=frontend_image,
+                action="build frontend-next image",
+                **({"locked_network": "default"} if locked is not None else {}),
+            )
 
     _build_progress_event("runtime-images", 65, "Checking external runtime images.")
     for service in sorted(EXTERNAL_RUNTIME_SERVICES):
         image = image_tags[service]
-        _docker_pull_image(image)
+        if locked is None:
+            _docker_pull_image(image)
+        else:
+            actual = _run_docker_command(("docker", "image", "inspect", image, "--format", "{{.Id}}"), action="recheck locked runtime image", timeout_seconds=30).stdout.strip()
+            if actual != locked_manifest["external_images"][image]:
+                raise PackageError("Locked external image identity changed.")
 
     image_specs = [
         ("frontend-next", frontend_image, images_dir / "frontend-next.oci.tar"),
@@ -2520,6 +2624,8 @@ def _export_runtime_image_archives(
     for index, (service, image, archive) in enumerate(image_specs):
         pct = 68 + int((index / total_specs) * 14)
         _build_progress_event("export-images", pct, f"Exporting runtime image: {service}.")
+        if resume is not None:
+            _inspect_resume_identity(image, plan["images"][image], manifest_hash)
         _docker_save_image(image=image, archive=archive)
         from kx_shared.offline_images import docker_archive_image_id
         config_id = docker_archive_image_id(archive, image)
@@ -2531,6 +2637,13 @@ def _export_runtime_image_archives(
         image_id = docker_archive_image_id(archive, image, inspected)
         if inspected != image_id:
             raise PackageError(f"Docker image changed during export: {image}")
+        if locked is not None and image in external_platform_ids:
+            general = _run_docker_command(("docker", "image", "inspect", image, "--format", "{{.Id}}"), action="recheck locked general identity after export", timeout_seconds=30).stdout.strip()
+            if general != locked_manifest["external_images"][image] or image_id != external_platform_ids[image]:
+                raise PackageError("Locked external archive identity changed.")
+        if resume is not None:
+            if _inspect_resume_identity(image, plan["images"][image], manifest_hash) != image_id:
+                raise PackageError("Resume archive differs from observed AMD64 image.")
         exported.append(
             {
                 "service": service,
@@ -2546,7 +2659,32 @@ def _export_runtime_image_archives(
             }
         )
 
+    if locked is not None:
+        _write_json_file(staging_dir / "metadata" / "locked-build-inputs.json", {
+            "format": "kx.p006-locked-build-observation/0.1",
+            "manifest_sha256": manifest_hash,
+            "bases": locked_manifest["bases"],
+            "external_images": locked_manifest["external_images"],
+            "external_amd64_ids": external_platform_ids,
+            "images_reused": resume is not None,
+            "resume_plan_sha256": plan_hash if resume is not None else None,
+            "build_basis": ("measured_backend_repair_and_prior_frontend" if plan["format"] == "kx.p006-resume-image-export/0.2" else "prior_operator_observed_build") if resume is not None else "current_build",
+            "backend_repair_proof": plan.get("repair") if resume is not None else None,
+            "backend_offline_inputs_used": resume is None,
+            "frontend_frozen_install_and_offline_build": resume is None,
+            "full_reproducible_build_verified": False,
+            "release_admission": "blocked",
+        })
     _write_images_metadata(staging_dir, exported)
+    if locked is not None and os.getenv("KX_LOCKED_BUILD_EVIDENCE_FILE", "").strip():
+        _write_json_file(Path(os.environ["KX_LOCKED_BUILD_EVIDENCE_FILE"]), {
+            "format": "kx.p006-local-image-export-observation/0.1",
+            "locked_manifest_sha256": manifest_hash,
+            "resume_plan_sha256": plan_hash if resume is not None else None,
+            "images_reused": resume is not None,
+            "images": exported,
+            "release_admission": "blocked",
+        })
     _build_progress_event("export-images", 82, "Runtime image export completed.")
 
     return exported
@@ -2953,7 +3091,10 @@ def _stage_capsule_from_source(
     # Source builds receive a fresh identity; prepared capsule packaging and
     # existing release verification retain their existing contracts.
     app_version, _ = _builder_versions()
-    image_tags = scoped_image_tags(CANONICAL_IMAGE_TAGS, app_version, capsule_id) if build_images else None
+    resume = load_resume_plan()
+    if resume is not None and not build_images:
+        raise PackageError("Resume requires runtime image export.")
+    image_tags = dict(resume[0]["image_tags"]) if resume is not None else (scoped_image_tags(CANONICAL_IMAGE_TAGS, app_version, capsule_id) if build_images else None)
     frontend_lock = None
     if build_images:
         try:
