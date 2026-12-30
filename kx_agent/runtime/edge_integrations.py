@@ -125,7 +125,7 @@ def add_uckk_routes(
     services = http["services"]
     middlewares = http["middlewares"]
     landings = (
-        ("uckk-root-entry", "uckk.org", "https://uckk.org/login/index.php?theme=uckk", 220),
+        ("uckk-root-entry", "uckk.org", "https://uckk.org/bienvenue", 220),
         ("uckk-ucc-entry", "ucc.uckk.org", "https://uckk.org/local/uckk/index.php?theme=ucc", 230),
         ("uckk-math-entry", "math.uckk.org", "https://uckk.org/local/uckk/index.php?theme=ucmath", 230),
     )
